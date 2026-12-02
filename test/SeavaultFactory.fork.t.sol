@@ -6,6 +6,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Seavault} from "../src/Seavault.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {SeavaultYieldOfferModule} from "../src/SeavaultYieldOfferModule.sol";
+import {IAavePool} from "../src/interfaces/IAavePool.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
 import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
 import {BaseFork} from "./helpers/BaseFork.sol";
@@ -174,7 +175,12 @@ contract SeavaultFactoryForkTest is BaseFork {
     function _newHookModule(address reserve) private returns (address) {
         return address(
             new SeavaultYieldOfferModule(
-                address(SEAPORT), WETH, reserve, IV3SwapRouter(makeAddr("router"))
+                address(SEAPORT),
+                WETH,
+                reserve,
+                IV3SwapRouter(makeAddr("router")),
+                address(0),
+                IAavePool(address(0))
             )
         );
     }

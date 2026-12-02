@@ -6,7 +6,8 @@ import {Script, console2} from "forge-std/Script.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 
-/// @notice Deploys the wstETH module using the factory's Seaport and wrapped native token.
+/// @notice Deploys the yield offer module using the factory's Seaport, wrapped native token and
+///         USDC.
 contract DeploySeavaultYieldOfferModule is Script {
     error UnsupportedYieldOfferRoute();
 
@@ -14,9 +15,10 @@ contract DeploySeavaultYieldOfferModule is Script {
         SeavaultFactory factory = SeavaultFactory(vm.envAddress("FACTORY"));
         address seaport = factory.seaport();
         address wNative = factory.wNative();
+        address usdc = factory.usdc();
 
         vm.broadcast();
-        module = YieldOfferModuleDeployment.deploy(seaport, wNative);
+        module = YieldOfferModuleDeployment.deploy(seaport, wNative, usdc);
         if (module == address(0)) revert UnsupportedYieldOfferRoute();
 
         console2.log("yield offer module", module);

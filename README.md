@@ -10,7 +10,8 @@ withdrawals that send funds only to the current owner.
 - Automatic account discovery, two-step ownership transfers and subscriptions.
 - Owner-approved OpenSea sign-in as the vault.
 - First ETH deposit and account creation in one transaction.
-- Opt-in [wstETH-backed WETH bids](docs/ARCHITECTURE.md#wsteth-backed-bids) on Ethereum and Base.
+- [WETH bids funded from wstETH and USDC bids funded from Aave](docs/ARCHITECTURE.md#yield-backed-bids)
+  on Ethereum and Base.
 
 ## Development
 

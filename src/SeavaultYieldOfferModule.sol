@@ -19,6 +19,7 @@ import {
     Seavault,
     verifyCollectionWitness
 } from "./Seavault.sol";
+import {IAavePool} from "./interfaces/IAavePool.sol";
 import {ISeavaultHookModule} from "./interfaces/ISeavaultHookModule.sol";
 import {ISeavaultYieldOffers} from "./interfaces/ISeavaultYieldOffers.sol";
 import {IV3SwapRouter} from "./interfaces/IV3SwapRouter.sol";
@@ -27,10 +28,10 @@ import {IV3SwapRouter} from "./interfaces/IV3SwapRouter.sol";
 contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
     using SafeERC20 for IERC20;
 
-    // Nine bid fields, two offsets, a 65-byte signature and one witness of maximum depth with the
+    // Ten bid fields, two offsets, a 65-byte signature and one witness of maximum depth with the
     // most token floors.
     uint256 private constant MAX_YIELD_OFFER_CONTEXT_LENGTH =
-        800 + MAX_POLICY_DEPTH * 32 + MAX_TOKEN_FLOORS * 64;
+        832 + MAX_POLICY_DEPTH * 32 + MAX_TOKEN_FLOORS * 64;
     uint24 private constant YIELD_POOL_FEE = 100;
 
     // ERC-7201 namespace seavault.storage.YieldOffers.
@@ -39,15 +40,20 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
 
     /// @inheritdoc ISeavaultYieldOffers
     bytes32 public constant YIELD_OFFER_TYPEHASH = keccak256(
-        "YieldOffer(address vault,address collection,uint8 itemType,uint256 identifier,uint256 quantity,uint256 wethAmount,uint256 startTime,uint256 endTime,uint256 salt,bool collectionWide,uint256 counter,uint64 fundingRevision)"
+        "YieldOffer(address vault,address collection,uint8 itemType,uint256 identifier,uint256 quantity,address paymentToken,uint256 amount,uint256 startTime,uint256 endTime,uint256 salt,bool collectionWide,uint256 counter,uint64 fundingRevision)"
     );
 
     ConsiderationInterface private immutable seaport;
     address private immutable wNative;
     IV3SwapRouter private immutable yieldSwapRouter;
+    address private immutable usdc;
+    IAavePool private immutable aavePool;
 
     /// @inheritdoc ISeavaultYieldOffers
     address public immutable yieldReserveToken;
+
+    /// @inheritdoc ISeavaultYieldOffers
+    address public immutable usdcYieldReserveToken;
 
     /// @custom:storage-location erc7201:seavault.storage.YieldOffers
     struct YieldOfferState {
@@ -56,11 +62,23 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         mapping(bytes32 digest => bool closed) closed;
     }
 
-    constructor(address seaport_, address wNative_, address reserve, IV3SwapRouter router) {
+    /// @dev Without an Aave pool that lists `usdc_`, the module settles WETH bids only.
+    constructor(
+        address seaport_,
+        address wNative_,
+        address reserve,
+        IV3SwapRouter router,
+        address usdc_,
+        IAavePool aavePool_
+    ) {
         seaport = ConsiderationInterface(seaport_);
         wNative = wNative_;
         yieldReserveToken = reserve;
         yieldSwapRouter = router;
+        usdc = usdc_;
+        aavePool = aavePool_;
+        usdcYieldReserveToken =
+            address(aavePool_) == address(0) ? address(0) : aavePool_.getReserveAToken(usdc_);
     }
 
     /// @inheritdoc ISeavaultYieldOffers
@@ -123,30 +141,17 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         (YieldOffer memory bid, bytes32 digest) =
             _validateYieldOffer(minimumReceived, maximumSpent, context);
 
-        IERC20 weth = IERC20(wNative);
-        // Only one offer from this vault can use the temporary allowance in a settlement.
-        if (weth.allowance(address(this), msg.sender) != 0) revert UnsettledYieldOffer();
-        YieldOfferState storage state = _yieldOfferState();
-        state.closed[digest] = true;
+        IERC20 payment = IERC20(bid.paymentToken);
+        // Only one offer from this vault can use a payment token's temporary allowance in a
+        // settlement.
+        if (payment.allowance(address(this), msg.sender) != 0) revert UnsettledYieldOffer();
+        _yieldOfferState().closed[digest] = true;
 
-        uint256 maxInput = Math.mulDiv(bid.wethAmount, state.maxWstethPerWeth, 1 ether);
-        IERC20 reserve = IERC20(yieldReserveToken);
-        reserve.forceApprove(address(yieldSwapRouter), maxInput);
-        uint256 spent = yieldSwapRouter.exactOutputSingle(
-            IV3SwapRouter.ExactOutputSingleParams(
-                yieldReserveToken,
-                wNative,
-                YIELD_POOL_FEE,
-                address(this),
-                bid.wethAmount,
-                maxInput,
-                0
-            )
-        );
-        reserve.forceApprove(address(yieldSwapRouter), 0);
-        weth.forceApprove(msg.sender, bid.wethAmount);
+        uint256 spent =
+            bid.paymentToken == wNative ? _swapWsteth(bid.amount) : _withdrawUsdc(bid.amount);
+        payment.forceApprove(msg.sender, bid.amount);
 
-        emit YieldOfferFilled(digest, bid.wethAmount, spent);
+        emit YieldOfferFilled(digest, bid.paymentToken, bid.amount, spent);
         return _yieldOrderItems(minimumReceived[0], maximumSpent[0]);
     }
 
@@ -159,14 +164,17 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         uint256
     ) external view returns (bytes4) {
         if (msg.sender != address(seaport)) revert NotSeaport();
-        if (IERC20(wNative).allowance(address(this), msg.sender) != 0) {
-            revert UnsettledYieldOffer();
-        }
+        if (
+            IERC20(wNative).allowance(address(this), msg.sender) != 0
+                || (usdcYieldReserveToken != address(0)
+                    && IERC20(usdc).allowance(address(this), msg.sender) != 0)
+        ) revert UnsettledYieldOffer();
         return this.ratifyOrder.selector;
     }
 
     /// @inheritdoc ContractOffererInterface
-    /// @dev Checks the signed terms and vault policy. The fill itself checks swap liquidity.
+    /// @dev Checks the signed terms and vault policy. The fill itself checks swap liquidity and
+    ///      the Aave withdrawal.
     function previewOrder(
         address caller,
         address,
@@ -201,11 +209,13 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         SpentItem[] calldata maximumSpent,
         bytes calldata context
     ) private view returns (YieldOffer memory bid, bytes32 digest) {
-        if (_yieldOfferState().maxWstethPerWeth == 0) {
-            revert YieldOfferFundingDisabled();
-        }
         if (minimumReceived.length != 1 || maximumSpent.length != 1) {
             revert InvalidYieldOfferItems();
+        }
+        // The item checks below hold any other payment token to the USDC route.
+        bool paysUsdc = minimumReceived[0].token != wNative;
+        if (!paysUsdc && _yieldOfferState().maxWstethPerWeth == 0) {
+            revert YieldOfferFundingDisabled();
         }
         if (context.length > MAX_YIELD_OFFER_CONTEXT_LENGTH) revert InvalidYieldOfferContext();
         bytes memory signature;
@@ -235,11 +245,11 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
             root == bytes32(0) || bid.collection == address(0) || witnesses.length != 1
                 || witnesses[0].collection != bid.collection
         ) revert Seavault.InvalidCollectionWitness();
-        verifyCollectionWitness(witnesses[0], root, false);
+        verifyCollectionWitness(witnesses[0], root, paysUsdc);
         uint256 ceiling = witnesses[0].ceiling;
         if (ceiling == 0) revert Seavault.CollectionNotBiddable(bid.collection);
-        if (Math.ceilDiv(bid.wethAmount, bid.quantity) > ceiling) {
-            revert Seavault.PriceAboveCeiling(ceiling * bid.quantity, bid.wethAmount);
+        if (Math.ceilDiv(bid.amount, bid.quantity) > ceiling) {
+            revert Seavault.PriceAboveCeiling(ceiling * bid.quantity, bid.amount);
         }
     }
 
@@ -249,9 +259,10 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         SpentItem calldata asset
     ) private view {
         if (
-            payment.itemType != ItemType.ERC20 || payment.token != wNative
-                || payment.identifier != 0 || payment.amount != bid.wethAmount
-                || bid.wethAmount == 0
+            payment.itemType != ItemType.ERC20 || payment.token != bid.paymentToken
+                || (payment.token != wNative
+                    && (payment.token != usdc || usdcYieldReserveToken == address(0)))
+                || payment.identifier != 0 || payment.amount != bid.amount || bid.amount == 0
         ) revert InvalidYieldOfferItems();
         if (
             (bid.itemType != ItemType.ERC721 && bid.itemType != ItemType.ERC1155)
@@ -260,6 +271,31 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
                 || asset.amount != bid.quantity || bid.quantity == 0
                 || (bid.itemType == ItemType.ERC721 && bid.quantity != 1)
         ) revert InvalidYieldOfferItems();
+    }
+
+    /// @dev Swaps the wstETH reserve for exactly `amount` of WETH within the owner's rate.
+    function _swapWsteth(uint256 amount) private returns (uint256 spent) {
+        uint256 maxInput = Math.mulDiv(amount, _yieldOfferState().maxWstethPerWeth, 1 ether);
+        IERC20 reserve = IERC20(yieldReserveToken);
+        reserve.forceApprove(address(yieldSwapRouter), maxInput);
+        spent = yieldSwapRouter.exactOutputSingle(
+            IV3SwapRouter.ExactOutputSingleParams(
+                yieldReserveToken, wNative, YIELD_POOL_FEE, address(this), amount, maxInput, 0
+            )
+        );
+        reserve.forceApprove(address(yieldSwapRouter), 0);
+    }
+
+    /// @dev Redeems exactly `amount` of USDC from the vault's Aave deposit. Aave burns as much of
+    ///      the vault's aUSDC, and reverts when the vault holds less or the market cannot pay.
+    function _withdrawUsdc(uint256 amount) private returns (uint256 withdrawn) {
+        IERC20 token = IERC20(usdc);
+        uint256 held = token.balanceOf(address(this));
+        aavePool.withdraw(usdc, amount, address(this));
+        // What arrived is measured, so USDC the vault already held never covers a shortfall. Aave
+        // also reads the maximum amount as the whole balance, which is never what a bid pays.
+        withdrawn = token.balanceOf(address(this)) - held;
+        if (withdrawn != amount) revert YieldReserveShortfall(amount, withdrawn);
     }
 
     function _yieldOrderItems(SpentItem calldata payment, SpentItem calldata asset)

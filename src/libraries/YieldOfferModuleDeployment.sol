@@ -2,14 +2,33 @@
 pragma solidity 0.8.28;
 
 import {SeavaultYieldOfferModule} from "../SeavaultYieldOfferModule.sol";
+import {IAavePool} from "../interfaces/IAavePool.sol";
 import {IV3SwapRouter} from "../interfaces/IV3SwapRouter.sol";
 
-/// @notice Deploys the hook only where the factory has a supported wstETH-to-WETH route.
+/// @notice Deploys the hook only where the factory has a supported wstETH-to-WETH route. USDC bids
+///         settle where Aave v3 also lists the factory's USDC.
 library YieldOfferModuleDeployment {
-    function deploy(address seaport, address wrappedNative) internal returns (address) {
+    function deploy(address seaport, address wrappedNative, address usdc)
+        internal
+        returns (address)
+    {
         (address reserve, IV3SwapRouter router) = route(wrappedNative);
         if (reserve == address(0)) return address(0);
-        return address(new SeavaultYieldOfferModule(seaport, wrappedNative, reserve, router));
+        return address(
+            new SeavaultYieldOfferModule(
+                seaport, wrappedNative, reserve, router, usdc, aavePool(usdc)
+            )
+        );
+    }
+
+    function aavePool(address usdc) internal view returns (IAavePool) {
+        if (block.chainid == 1 && usdc == 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48) {
+            return IAavePool(0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2);
+        }
+        if (block.chainid == 8453 && usdc == 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913) {
+            return IAavePool(0xA238Dd80C259a72e81d7e4664a9801593F98d1c5);
+        }
+        return IAavePool(address(0));
     }
 
     function route(address wrappedNative) internal view returns (address, IV3SwapRouter) {

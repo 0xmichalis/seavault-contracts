@@ -57,7 +57,7 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   fees and tips included and counted at their highest, must fit within the offer ceilings of the
   NFTs bought, counted at their lowest. ETH spent comes out of `nativeBuyAllowance` and ERC20 out of
   the conduit allowance; those two are the hard cap on what a compromised keeper can spend, next to
-  the wstETH balance of a vault that funds [wstETH-backed bids](#wsteth-backed-bids). The
+  the wstETH and aUSDC balances of a vault that funds [yield-backed bids](#yield-backed-bids). The
   vault's own orders are refused: Seaport asks for no signature when the caller is the offerer, so
   one would settle without being held to policy.
 - Residual risk: the keeper key can sell at the floor, or bid or buy at the ceiling until the
@@ -68,7 +68,7 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   takes any token address, so it also returns a legacy NFT with an ERC20-shaped `transfer` to the
   owner. Ordinary orders use the owner's approvals to Seaport's conduit.
 - **Ownership moves in two steps**: `transferOwnership`, then `acceptOwnership` from the new wallet,
-  and the vault's assets move with it. Acceptance clears the yield funding and automatic-withdrawal
+  and the vault's assets move with it. Acceptance clears the wstETH funding and automatic-withdrawal
   opt-ins and nothing else: the keeper, policy root, conduit approvals, allowances and every
   outstanding ordinary order carry over, so a vault moved between your own wallets keeps trading.
   When it changes hands, the previous owner's keeper can still trade at the previous owner's bounds
@@ -253,11 +253,11 @@ leaves existing sessions active until they expire or OpenSea revokes them.
 
     src/Seavault.sol                        shared vault implementation
     src/SeavaultFactory.sol                 deployment, registry and keeper access
-    src/SeavaultYieldOfferModule.sol         shared wstETH settlement hooks
+    src/SeavaultYieldOfferModule.sol         shared yield offer settlement hooks
     src/libraries/SeaportOrderHash.sol       Seaport digest re-derivation
     src/libraries/SeavaultClone.sol          fixed-target clone creation code
     script/DeploySeavaultFactory.s.sol      CREATE3 deployment of the factory
-    script/DeploySeavaultYieldOfferModule.s.sol  wstETH hook module deployment
+    script/DeploySeavaultYieldOfferModule.s.sol  yield offer hook module deployment
     script/CreateVault.s.sol                vault creation through the factory
     test/*.t.sol                            policy, admin, signature-encoding tests
     test/*.fork.t.sol                       real Seaport, conduit and CreateX
@@ -278,47 +278,61 @@ approval affects future creations. Each existing vault keeps its module, which r
 ownership-change callback to clear owner-specific permissions. A vault can neither replace nor drop
 its module, so check `hookModule()` before creating a vault with one or accepting ownership of one.
 
-## wstETH-backed bids
+## Yield-backed bids
 
 Select an approved `SeavaultYieldOfferModule` during vault creation. Call the
 `ISeavaultYieldOffers` interface at the vault address. The module uses the vault's balances and
 its own storage namespace in that vault. Seaport sees the vault as the offerer.
 
-On Ethereum and Base, the owner can deposit canonical wstETH and opt into funding WETH bids with
+On Ethereum and Base, the module funds WETH bids from the vault's canonical wstETH and USDC bids
+from its Aave v3 USDC deposit, so the money keeps earning until a seller takes a bid.
+
+The owner opts into WETH bids by depositing wstETH and calling
 `setYieldOfferFunding(maxWstethPerWeth)`. The rate is denominated in wstETH wei per 1 WETH of
-seller proceeds. A zero rate disables funding. Every rate change and ownership transfer revokes
-the outstanding yield offers, and the Seaport counter still revokes them when the keeper or
-collection policy changes.
+seller proceeds. A zero rate disables them.
 
-These bids spend neither the conduit allowance nor `nativeBuyAllowance`. The vault's wstETH balance
-is their budget, and with it the cap on what a compromised keeper can spend from the reserve.
-Deposit only what the bids should be able to spend, and withdraw to lower it.
+USDC bids have no switch. The vault's balance of Aave's aUSDC, the token
+`usdcYieldReserveToken()` returns, enables them: supply USDC to Aave on the vault's behalf or send
+it aUSDC. Withdrawing the aUSDC stops them. The module settles USDC bids only where Aave lists the
+factory's USDC, and `usdcYieldReserveToken()` is zero elsewhere.
 
-The keeper signs the digest returned by `yieldOfferDigest(bid)`. The same native-denominated
-collection policy and per-unit ceiling apply to each fill. A bid specifies one ERC721 or ERC1155
-item, a fixed total WETH amount and an expiry. The keeper can specify the token ID or let any
-ID in the collection qualify. Each signed bid fills once. The owner or keeper can revoke it
-with `cancelYieldOffer(digest)`.
+Every rate change and ownership transfer revokes the outstanding yield offers in both payment
+tokens, and the Seaport counter still revokes them when the keeper or collection policy changes.
+
+These bids spend neither the conduit allowance nor `nativeBuyAllowance`, and leave USDC the vault
+holds outside Aave alone. The vault's wstETH and aUSDC balances are their budgets, and with them
+the cap on what a compromised keeper can spend from each reserve. Deposit only what the bids
+should be able to spend, and withdraw to lower it.
+
+The keeper signs the digest returned by `yieldOfferDigest(bid)`. The same collection policy and
+per-unit ceiling apply to each fill: the native row for a WETH bid and the USDC row for a USDC
+bid. A bid specifies one ERC721 or ERC1155 item, its payment token, a fixed total amount and an
+expiry. The keeper can specify the token ID or let any ID in the collection qualify. Each signed
+bid fills once. The owner or keeper can revoke it with `cancelYieldOffer(digest)`.
 
 A seller calls Seaport 1.6 `fulfillAdvancedOrder` with the vault as offerer and `OrderType.CONTRACT`.
-The advanced order quotes the total WETH payment and the seller's concrete NFT item. Use a zero
+The advanced order quotes the total payment and the seller's concrete NFT item. Use a zero
 offerer conduit key, an empty order signature and a fraction of `1/1`. Encode
 `(YieldOffer, bytes keeperSignature, CollectionWitness[])` in `extraData` with one witness.
 See the [fork test](../test/SeavaultYieldOffers.fork.t.sol) for the calldata construction.
 
-`generateOrder` swaps wstETH for the exact WETH payment on Uniswap v3. The swap and fill revert
-together if the price exceeds the owner's rate cap or the NFT transfer fails. Seaport transfers
-the NFT to the vault and consumes the vault's temporary WETH allowance before `ratifyOrder`
-confirms the fill. Yield offers settle one at a time per vault: a batch that names two fills the
-first and leaves the second open.
+`generateOrder` swaps wstETH for the exact WETH payment on Uniswap v3, or withdraws the exact USDC
+payment from Aave. The funding and the fill revert together if the swap price exceeds the owner's
+rate cap, if Aave does not pay the withdrawal out in full, or if the NFT transfer fails. Aave
+refuses a withdrawal larger than the vault's deposit, and one its market cannot serve while it is
+paused or fully borrowed. Seaport transfers the NFT to the vault and consumes the vault's
+temporary allowance before `ratifyOrder` confirms the fill. Yield offers settle one at a time per
+vault and payment token: a batch that names two in one token fills the first and leaves the
+second open.
 
-The seller chooses the block a fill lands in and can move the pool price inside the same
-transaction, so the gap between the market rate and the rate cap is the seller's to take. Set the
-rate close to the market and budget for every fill to cost the full rate.
+The seller of a WETH bid chooses the block a fill lands in and can move the pool price inside the
+same transaction, so the gap between the market rate and the rate cap is the seller's to take. Set
+the rate close to the market and budget for every fill to cost the full rate. A USDC bid redeems
+aUSDC one for one, which leaves no rate to set and nothing for the seller to take.
 
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
 marketplace requires that marketplace's integration. Using this feature requires a vault created
-with the wstETH module.
+with the yield offer module.
 
 ## Signature blob
 

@@ -7,6 +7,7 @@ import {Test} from "forge-std/Test.sol";
 import {Seavault} from "../src/Seavault.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {SeavaultYieldOfferModule} from "../src/SeavaultYieldOfferModule.sol";
+import {IAavePool} from "../src/interfaces/IAavePool.sol";
 import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
 import {MockSeaport} from "./mocks/MockSeaport.sol";
 
@@ -55,7 +56,12 @@ contract SeavaultFactoryTest is Test {
             new SeavaultFactory(seaport, makeAddr("conduit"), owner, wNative, address(0));
         address module = address(
             new SeavaultYieldOfferModule(
-                seaport, wNative, makeAddr("reserve"), IV3SwapRouter(makeAddr("router"))
+                seaport,
+                wNative,
+                makeAddr("reserve"),
+                IV3SwapRouter(makeAddr("router")),
+                address(0),
+                IAavePool(address(0))
             )
         );
 

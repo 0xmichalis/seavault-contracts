@@ -49,7 +49,7 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
 
         SeavaultFactory factory =
             new SeavaultFactory(address(SEAPORT), OPENSEA_CONDUIT, address(this), WETH, address(0));
-        address module = YieldOfferModuleDeployment.deploy(address(SEAPORT), WETH);
+        address module = YieldOfferModuleDeployment.deploy(address(SEAPORT), WETH, factory.usdc());
         factory.setModuleAllowed(module, true);
         vault = factory.createVault(bytes32(0), keeper, module);
         yieldOffers = ISeavaultYieldOffers(address(vault));
@@ -165,7 +165,8 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
             itemType: ItemType.ERC721,
             identifier: tokenId,
             quantity: 1,
-            wethAmount: PRICE,
+            paymentToken: WETH,
+            amount: PRICE,
             startTime: block.timestamp,
             endTime: block.timestamp + 1 days,
             salt: tokenId,
