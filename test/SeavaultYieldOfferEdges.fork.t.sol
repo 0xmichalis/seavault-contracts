@@ -58,7 +58,6 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
         vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(policy));
         deal(WSTETH, address(vault), RESERVE);
         yieldOffers.setYieldOfferFunding(RATE);
-        yieldOffers.setYieldOfferAllowance(RESERVE);
     }
 
     /// Seaport rejects a generated order whose recipient differs from the one the filler named.
@@ -122,7 +121,6 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
 
     function _assertUntouched(bytes32 digest) internal view {
         assertFalse(yieldOffers.closedYieldOffers(digest));
-        assertEq(yieldOffers.yieldOfferAllowance(), RESERVE);
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
         assertEq(IERC20(WSTETH).allowance(address(vault), address(SEAPORT)), 0);
         assertEq(IERC20(WETH).allowance(address(vault), address(SEAPORT)), 0);

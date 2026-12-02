@@ -76,7 +76,6 @@ contract SeavaultYieldOffersTest is VaultTest {
         vm.prank(owner);
         vault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
         MockERC20(WSTETH).mint(address(vault), RESERVE);
-        _setAllowance(RESERVE);
     }
 
     function test_yieldOffersDefaultOffAndOnlyOwnerCanEnable() public {
@@ -184,64 +183,6 @@ contract SeavaultYieldOffersTest is VaultTest {
         ROUTER.setInput(maxInput);
         _generate(bid, context);
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE - maxInput);
-    }
-
-    function test_yieldOfferAllowanceIsOwnerSetAndDrawnDownByFills() public {
-        vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, keeper));
-        yieldOffers.setYieldOfferAllowance(RESERVE);
-
-        vm.expectEmit(address(vault));
-        emit ISeavaultYieldOffers.YieldOfferAllowanceUpdated(SWAP_INPUT + 1);
-        _setAllowance(SWAP_INPUT + 1);
-        assertEq(yieldOffers.yieldOfferAllowance(), SWAP_INPUT + 1);
-        // The allowance bounds spending without revoking what the keeper signed.
-        assertEq(yieldOffers.yieldFundingRevision(), 0);
-
-        _setRate(RATE);
-        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
-        _generate(bid, _context(bid, keeperPk));
-        assertEq(yieldOffers.yieldOfferAllowance(), 1);
-    }
-
-    function test_yieldOfferOverAllowanceRollsBackAndFillsAtExactAllowance() public {
-        _setRate(RATE);
-        _setAllowance(SWAP_INPUT - 1);
-        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
-        bytes memory context = _context(bid, keeperPk);
-        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
-
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ISeavaultYieldOffers.YieldOfferAllowanceExceeded.selector,
-                SWAP_INPUT - 1,
-                SWAP_INPUT
-            )
-        );
-        _generate(bid, context);
-        assertFalse(yieldOffers.closedYieldOffers(digest));
-        assertEq(yieldOffers.yieldOfferAllowance(), SWAP_INPUT - 1);
-        assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
-        assertEq(IERC20(WSTETH).allowance(address(vault), address(ROUTER)), 0);
-        assertEq(IERC20(WETH).allowance(address(vault), address(seaport)), 0);
-
-        _setAllowance(SWAP_INPUT);
-        _generate(bid, context);
-        assertEq(yieldOffers.yieldOfferAllowance(), 0);
-        assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE - SWAP_INPUT);
-
-        // Stand in for Seaport taking the payment, so the next offer is not refused as unsettled.
-        vm.prank(address(seaport));
-        assertTrue(IERC20(WETH).transferFrom(address(vault), stranger, PRICE));
-        ++bid.salt;
-        context = _context(bid, keeperPk);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ISeavaultYieldOffers.YieldOfferAllowanceExceeded.selector, 0, SWAP_INPUT
-            )
-        );
-        _generate(bid, context);
-        assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE - SWAP_INPUT);
     }
 
     function test_yieldOfferMatchesExactItemOrAnyIdInCollection() public {
@@ -385,7 +326,6 @@ contract SeavaultYieldOffersTest is VaultTest {
         vault.acceptOwnership();
         assertEq(yieldOffers.maxWstethPerWeth(), 0);
         assertEq(yieldOffers.yieldFundingRevision(), 2);
-        assertEq(yieldOffers.yieldOfferAllowance(), 0);
     }
 
     function test_ownershipTransferAdvancesRevisionWhenAlreadyDisabled() public {
@@ -411,7 +351,6 @@ contract SeavaultYieldOffersTest is VaultTest {
         ISeavaultYieldOffers otherOffers = ISeavaultYieldOffers(address(otherVault));
         assertEq(otherVault.hookModule(), vault.hookModule());
         assertEq(otherOffers.maxWstethPerWeth(), 0);
-        assertEq(otherOffers.yieldOfferAllowance(), 0);
 
         vm.startPrank(stranger);
         otherVault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
@@ -433,11 +372,6 @@ contract SeavaultYieldOffersTest is VaultTest {
     function _setRate(uint128 rate) private {
         vm.prank(owner);
         yieldOffers.setYieldOfferFunding(rate);
-    }
-
-    function _setAllowance(uint256 allowance) private {
-        vm.prank(owner);
-        yieldOffers.setYieldOfferAllowance(allowance);
     }
 
     function _bid() private view returns (ISeavaultYieldOffers.YieldOffer memory) {

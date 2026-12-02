@@ -54,7 +54,6 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         uint128 maxWstethPerWeth;
         uint64 revision;
         mapping(bytes32 digest => bool closed) closed;
-        uint256 allowance;
     }
 
     constructor(address seaport_, address wNative_, address reserve, IV3SwapRouter router) {
@@ -74,32 +73,16 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         _setYieldOfferFunding(state, rate);
     }
 
-    /// @inheritdoc ISeavaultYieldOffers
-    function setYieldOfferAllowance(uint256 allowance) external {
-        if (msg.sender != Seavault(payable(address(this))).owner()) {
-            revert Ownable.OwnableUnauthorizedAccount(msg.sender);
-        }
-        _setYieldOfferAllowance(_yieldOfferState(), allowance);
-    }
-
     /// @inheritdoc ISeavaultHookModule
     /// @dev Disables funding and invalidates signed offers even when funding was already disabled.
-    ///      Clears the allowance, so the next owner sets their own spending cap.
     function onVaultOwnershipChanged() external {
         if (msg.sender != address(this)) revert NotVault();
-        YieldOfferState storage state = _yieldOfferState();
-        _setYieldOfferFunding(state, 0);
-        if (state.allowance != 0) _setYieldOfferAllowance(state, 0);
+        _setYieldOfferFunding(_yieldOfferState(), 0);
     }
 
     /// @inheritdoc ISeavaultYieldOffers
     function maxWstethPerWeth() external view returns (uint128) {
         return _yieldOfferState().maxWstethPerWeth;
-    }
-
-    /// @inheritdoc ISeavaultYieldOffers
-    function yieldOfferAllowance() external view returns (uint256) {
-        return _yieldOfferState().allowance;
     }
 
     /// @inheritdoc ISeavaultYieldOffers
@@ -161,8 +144,6 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
             )
         );
         reserve.forceApprove(address(yieldSwapRouter), 0);
-        if (spent > state.allowance) revert YieldOfferAllowanceExceeded(state.allowance, spent);
-        state.allowance -= spent;
         weth.forceApprove(msg.sender, bid.wethAmount);
 
         emit YieldOfferFilled(digest, bid.wethAmount, spent);
@@ -185,8 +166,7 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
     }
 
     /// @inheritdoc ContractOffererInterface
-    /// @dev Checks the signed terms and vault policy. The fill itself checks swap liquidity and the
-    ///      allowance.
+    /// @dev Checks the signed terms and vault policy. The fill itself checks swap liquidity.
     function previewOrder(
         address caller,
         address,
@@ -314,11 +294,6 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         state.maxWstethPerWeth = rate;
         ++state.revision;
         emit YieldOfferFundingUpdated(rate, state.revision);
-    }
-
-    function _setYieldOfferAllowance(YieldOfferState storage state, uint256 allowance) private {
-        state.allowance = allowance;
-        emit YieldOfferAllowanceUpdated(allowance);
     }
 
     function _yieldOfferState() private pure returns (YieldOfferState storage state) {

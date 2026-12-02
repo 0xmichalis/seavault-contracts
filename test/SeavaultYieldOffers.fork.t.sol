@@ -101,7 +101,6 @@ contract SeavaultYieldOffersForkTest is BaseFork {
             assertEq(IERC20(route.wsteth).balanceOf(address(vault)), RESERVE);
 
             yieldOffers.setYieldOfferFunding(RATE);
-            yieldOffers.setYieldOfferAllowance(RESERVE);
             digest = yieldOffers.yieldOfferDigest(bid);
             order.extraData = _context(vault, bid, keeperPk, rule);
         }
@@ -127,7 +126,6 @@ contract SeavaultYieldOffersForkTest is BaseFork {
         uint256 spent = RESERVE - IERC20(route.wsteth).balanceOf(address(vault));
         assertGt(spent, 0);
         assertLe(spent, PRICE * RATE / 1 ether);
-        assertEq(yieldOffers.yieldOfferAllowance(), RESERVE - spent);
         assertEq(IERC20(route.wsteth).allowance(address(vault), route.router), 0);
         assertEq(IERC20(route.weth).allowance(address(vault), address(SEAPORT)), 0);
         assertTrue(yieldOffers.closedYieldOffers(digest));
