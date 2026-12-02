@@ -245,9 +245,9 @@ contract Seavault is Ownable2Step, IERC1271 {
     ///        a sign-in, `abi.encode(OPENSEA_LOGIN_TAG, messageBody, deadline, ownerSignature)`, where
     ///        `messageBody` is the sign-in message minus its first two lines and their newlines.
     /// @dev Reverts rather than returning a non-magic value, so failures surface with a reason.
-    ///      Orders must be signed one at a time: Seaport hands contract signers the single-order
-    ///      digest, so a keeper signature over a bulk-order root never verifies. The encoding is
-    ///      word-aligned, so Seaport never mistakes it for a bulk-order proof either.
+    ///      Orders must be signed one at a time: whatever the signature's length, Seaport asks a
+    ///      contract signer about the single-order digest and passes it the bytes untouched, so a
+    ///      keeper signature over a bulk-order root never verifies.
     ///
     ///      A cancellation digest hashes an `OrderHash` struct, never an order, so vouching for one
     ///      approves that cancellation and nothing Seaport could fill. That is why it skips policy
@@ -425,8 +425,8 @@ contract Seavault is Ownable2Step, IERC1271 {
     ///      with the fill fraction alike, so the bound holds for partial fills too. Native payment
     ///      comes out of the vault's balance and `nativeBuyAllowance`, counted at what is sent;
     ///      Seaport refunds whatever a falling price leaves, without restoring the allowance.
-    ///      The vault's own listings are refused: buying one would only move its NFT to the owner
-    ///      at the cost of the fees.
+    ///      The vault's own orders are refused: Seaport skips the signature check when the caller
+    ///      is the offerer, so one would settle without ever being held to policy.
     function buy(
         AdvancedOrder calldata order,
         bytes32 fulfillerConduitKey,
@@ -492,6 +492,9 @@ contract Seavault is Ownable2Step, IERC1271 {
         factory.syncVaultOwnership(owner(), previousPendingOwner);
     }
 
+    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, token floors, conduit
+    ///      approvals and outstanding orders carry over, so an owner who does not trust the previous
+    ///      one has to replace them before funding the vault.
     function acceptOwnership() public override {
         address previousOwner = owner();
         address previousPendingOwner = pendingOwner();
@@ -532,6 +535,9 @@ contract Seavault is Ownable2Step, IERC1271 {
     }
 
     /// @notice Returns ERC20 funds to the current owner after opt-in.
+    /// @dev `token` is not held to the payment tokens. The recipient is fixed, so the most a keeper
+    ///      gains from any contract with an ERC20-shaped `transfer`, a legacy NFT included, is
+    ///      handing the owner their own asset.
     function autoWithdrawERC20(address token, uint256 amount) external onlyOwnerOrKeeper {
         _checkAutoWithdraw();
         IERC20(token).safeTransfer(owner(), amount);

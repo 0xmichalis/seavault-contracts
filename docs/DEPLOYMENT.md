@@ -13,7 +13,9 @@ Both salts are `bytes20(sender) ++ 0x00 ++ bytes11(digest)`, which asks CreateX 
 chain-independent deploy: only that sender can use the salt (nobody can squat an address on a chain
 you have not deployed to yet), and `block.chainid` is kept out of it. For the factory the sender is
 the deployer key and the digest comes from the salt seed; for a vault the sender is the factory and
-the digest covers `(owner, salt)`.
+the digest covers `(owner, salt)`, where the owner is the wallet creating the vault. Transferring a
+vault moves that chain's instance only. Its address on every other chain stays reserved for the
+creator, who can still create and own a vault there.
 
 Because vault addresses derive from the factory's address, **deploy the factory with the same key and
 salt seed on every chain** — the script aborts if the broadcaster does not match the salt.

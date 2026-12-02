@@ -241,6 +241,30 @@ contract SeavaultFactoryForkTest is BaseFork {
         assertEq(onEthereum, onBase);
     }
 
+    /// @dev Transferring a vault moves one chain's instance. On a chain where the vault does not
+    ///      exist yet, its address is still the creator's to claim, and never the new owner's.
+    function test_transferredVaultAddressStaysWithItsCreatorOnOtherChains() public {
+        uint256 otherChain = vm.snapshotState();
+        vm.prank(alice);
+        Seavault sold = factory.createVault(SALT, aliceKeeper);
+        vm.prank(alice);
+        sold.transferOwnership(bob);
+        vm.prank(bob);
+        sold.acceptOwnership();
+        assertEq(sold.owner(), bob);
+
+        vm.revertToState(otherChain);
+        vm.chainId(1);
+        vm.prank(bob);
+        Seavault bobs = factory.createVault(SALT, bobKeeper);
+        assertTrue(address(bobs) != address(sold));
+
+        vm.prank(alice);
+        Seavault alices = factory.createVault(SALT, aliceKeeper);
+        assertEq(address(alices), address(sold));
+        assertEq(alices.owner(), alice);
+    }
+
     /// @dev Two factories cannot land on the same vault address, so a redeployed factory (new
     ///      Seaport, say) yields a fresh set of vaults rather than colliding with the old ones.
     function test_vaultAddressIsScopedToTheFactory() public {

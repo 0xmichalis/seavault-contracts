@@ -205,7 +205,8 @@ contract SeavaultBuyTest is VaultTest {
         vault.buy(order, CONDUIT_KEY, witnessesForBuy(order));
     }
 
-    /// @dev Buying the vault's own listing would only move its NFT to the owner at the cost of fees.
+    /// @dev Seaport asks for no signature when the caller is the offerer, so the vault's own order
+    ///      would settle through `buy` without being held to policy.
     function test_rejectsVaultsOwnListing() public {
         AdvancedOrder memory order = sellersListing(CEILING);
         order.parameters.offerer = address(vault);

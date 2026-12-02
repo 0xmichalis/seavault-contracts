@@ -55,19 +55,28 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   fees and tips included and counted at their highest, must fit within the offer ceilings of the
   NFTs bought, counted at their lowest. ETH spent comes out of `nativeBuyAllowance` and ERC20 out of
   the conduit allowance; those two are the hard cap on what a compromised keeper can spend. The
-  vault's own listings are refused.
+  vault's own orders are refused: Seaport asks for no signature when the caller is the offerer, so
+  one would settle without being held to policy.
 - Residual risk: the keeper key can sell at the floor, or bid or buy at the ceiling until the
   allowances run out. **Floors are loss bounds, not live prices** — repricing below a floor needs an
   owner transaction.
 - Only the owner can choose a withdrawal recipient. Owners can opt into keeper-triggered
-  ETH/ERC20 withdrawals to the current owner; NFTs remain owner-only. The only operator ever
-  approved is Seaport's conduit.
+  ETH/ERC20 withdrawals to the current owner; NFT withdrawals remain owner-only. `autoWithdrawERC20`
+  takes any token address, so it also returns a legacy NFT with an ERC20-shaped `transfer` to the
+  owner. The only operator ever approved is Seaport's conduit.
 - **Ownership moves in two steps**: `transferOwnership`, then `acceptOwnership` from the new wallet,
-  and the vault's assets move with it. Moving a vault between your own wallets keeps the keeper and
-  every order live, but clears the automatic-withdrawal opt-in. When it changes hands, the new owner
-  calls `setKeeper` for their own key, which
-  also revokes every order the old keeper signed. `vaultOf(creator, salt)` remains a creation
-  lookup. The factory's `ownedVaultOf(owner)` maps each wallet to its single current vault. Creating
+  and the vault's assets move with it. Acceptance clears the automatic-withdrawal opt-in and nothing
+  else: the keeper, policy root, token floors, conduit approvals, allowances and every outstanding
+  order carry over, so a vault moved between your own wallets keeps trading. When it changes hands,
+  the previous owner's keeper can still trade at the previous owner's bounds until the new owner
+  replaces them. Take the vault over empty, or accept and reconfigure in one transaction from a
+  contract wallet: call `setKeeper` for your own key, which also revokes every order the old keeper
+  signed, activate your own policy root, reset the token floors reported by
+  `TokenListingFloorUpdated`, and review the conduit approvals and allowances before funding it.
+  `vaultOf(creator, salt)` remains a creation lookup, and the vault's address stays tied to that
+  creator: on a chain where the vault does not exist yet, only the creator can create it, and they
+  own it there whoever owns it elsewhere. Check a vault's code and `owner()` on each chain before
+  sending assets to its address. The factory's `ownedVaultOf(owner)` maps each wallet to its single current vault. Creating
   another or accepting another transfer from the same factory while already owning a vault reverts. After transferring
   a vault away, the wallet may create a replacement with a fresh salt.
   `pendingVaultsOf(recipient, offset, limit)` discovers incoming transfer proposals in pages of
