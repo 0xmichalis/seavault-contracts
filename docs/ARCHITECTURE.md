@@ -65,16 +65,16 @@ ownership changes. Every vault is a separate contract with its own assets, owner
 - Only the owner can choose a withdrawal recipient. Owners can opt into keeper-triggered
   ETH/ERC20 withdrawals to the current owner; NFT withdrawals remain owner-only. `autoWithdrawERC20`
   takes any token address, so it also returns a legacy NFT with an ERC20-shaped `transfer` to the
-  owner. The only operator ever approved is Seaport's conduit.
+  owner. Ordinary orders use the owner's approvals to Seaport's conduit.
 - **Ownership moves in two steps**: `transferOwnership`, then `acceptOwnership` from the new wallet,
-  and the vault's assets move with it. Acceptance clears the automatic-withdrawal opt-in and nothing
-  else: the keeper, policy root, conduit approvals, allowances and every outstanding order carry
-  over, so a vault moved between your own wallets keeps trading. When it changes hands, the
-  previous owner's keeper can still trade at the previous owner's bounds until the new owner
-  replaces them. Take the vault over empty, or accept and reconfigure in one transaction from a
-  contract wallet: call `setKeeper` for your own key, which also revokes every order the old keeper
-  signed, activate your own policy root, which replaces every collection and token bound, and
-  review the conduit approvals and allowances before funding it.
+  and the vault's assets move with it. Acceptance clears the yield funding and automatic-withdrawal
+  opt-ins and nothing else: the keeper, policy root, conduit approvals, allowances and every
+  outstanding ordinary order carry over, so a vault moved between your own wallets keeps trading.
+  When it changes hands, the previous owner's keeper can still trade at the previous owner's bounds
+  until the new owner replaces them. Take the vault over empty, or accept and reconfigure in one
+  transaction from a contract wallet: call `setKeeper` for your own key, which also revokes every
+  order the old keeper signed, activate your own policy root, which replaces every collection and
+  token bound, and review the conduit approvals and allowances before funding it.
   `vaultOf(creator, salt)` remains a creation lookup, and the vault's address stays tied to that
   creator: on a chain where the vault does not exist yet, only the creator can create it, and they
   own it there whoever owns it elsewhere. Check a vault's code and `owner()` on each chain before
@@ -258,6 +258,35 @@ leaves existing sessions active until they expire or OpenSea revokes them.
     script/CreateVault.s.sol                vault creation through the factory
     test/*.t.sol                            policy, admin, signature-encoding tests
     test/*.fork.t.sol                       real Seaport, conduit and CreateX
+
+## wstETH-backed bids
+
+On Ethereum and Base, the owner can deposit canonical wstETH and opt into funding WETH bids with
+`setYieldOfferFunding(maxWstethPerWeth)`. The rate is denominated in wstETH wei per 1 WETH of
+seller proceeds. A zero rate disables funding. Every rate change and ownership transfer revokes
+the outstanding yield offers, and the Seaport counter still revokes them when the keeper or
+collection policy changes.
+
+The keeper signs the digest returned by `yieldOfferDigest(bid)`. The same native-denominated
+collection policy and per-unit ceiling apply to each fill. A bid specifies one ERC721 or ERC1155
+item, a fixed total WETH amount and an expiry. The keeper can specify the token ID or let any
+ID in the collection qualify. Each signed bid fills once. The owner or keeper can revoke it
+with `cancelYieldOffer(digest)`.
+
+A seller calls Seaport 1.6 `fulfillAdvancedOrder` with the vault as offerer and `OrderType.CONTRACT`.
+The advanced order quotes the total WETH payment and the seller's concrete NFT item. Use a zero
+offerer conduit key, an empty order signature and a fraction of `1/1`. Encode
+`(YieldOffer, bytes keeperSignature, CollectionWitness[])` in `extraData` with one witness.
+See the [fork test](../test/SeavaultYieldOffers.fork.t.sol) for the calldata construction.
+
+`generateOrder` swaps wstETH for the exact WETH payment on Uniswap v3. The swap and fill revert
+together if the price exceeds the owner's rate cap or the NFT transfer fails. Seaport transfers
+the NFT to the vault and consumes the vault's temporary WETH allowance before `ratifyOrder`
+confirms the fill. Yield offers settle one at a time per vault.
+
+These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
+marketplace requires that marketplace's integration. Existing vaults point to a fixed implementation,
+so using this feature requires a vault created by a factory with this version.
 
 ## Signature blob
 

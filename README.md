@@ -10,6 +10,7 @@ withdrawals that send funds only to the current owner.
 - Automatic account discovery, two-step ownership transfers and subscriptions.
 - Owner-approved OpenSea sign-in as the vault.
 - First ETH deposit and account creation in one transaction.
+- Opt-in [wstETH-backed WETH bids](docs/ARCHITECTURE.md#wsteth-backed-bids) on Ethereum and Base.
 
 ## Development
 
@@ -32,6 +33,12 @@ BASE_RPC_URL=https://mainnet.base.org forge test
 Fork tests skip without `BASE_RPC_URL`. They exercise the actual Seaport, conduit and CreateX
 contracts. Dependency changes must update both `[dependencies]` and the manual remappings in
 `foundry.toml`.
+
+Run the yield offer tests on both forks with an archive endpoint for each chain.
+
+```sh
+BASE_RPC_URL=https://base.gateway.tenderly.co ETHEREUM_RPC_URL=https://mainnet.gateway.tenderly.co forge test --match-contract SeavaultYieldOffersForkTest
+```
 
 The adversarial suite in `test/SeavaultInvariant.fork.t.sol` runs stateful sequences against real
 Seaport, conduit and WETH deployments with test ERC721/ERC1155 collections. It checks portfolio value,
