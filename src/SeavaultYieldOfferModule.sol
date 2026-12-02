@@ -19,6 +19,7 @@ import {
     Seavault,
     verifyCollectionWitness
 } from "./Seavault.sol";
+import {ISeavaultHookModule} from "./interfaces/ISeavaultHookModule.sol";
 import {ISeavaultYieldOffers} from "./interfaces/ISeavaultYieldOffers.sol";
 import {IV3SwapRouter} from "./interfaces/IV3SwapRouter.sol";
 
@@ -72,7 +73,8 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
         _setYieldOfferFunding(state, rate);
     }
 
-    /// @inheritdoc ISeavaultYieldOffers
+    /// @inheritdoc ISeavaultHookModule
+    /// @dev Disables funding and invalidates signed offers even when funding was already disabled.
     function onVaultOwnershipChanged() external {
         if (msg.sender != address(this)) revert NotVault();
         _setYieldOfferFunding(_yieldOfferState(), 0);
@@ -190,6 +192,7 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
     function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
         return interfaceId == type(IERC165).interfaceId
             || interfaceId == type(ContractOffererInterface).interfaceId
+            || interfaceId == type(ISeavaultHookModule).interfaceId
             || interfaceId == type(ISeavaultYieldOffers).interfaceId;
     }
 

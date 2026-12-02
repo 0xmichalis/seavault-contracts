@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {Script, console2} from "forge-std/Script.sol";
+
+import {SeavaultFactory} from "../src/SeavaultFactory.sol";
+import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
+
+/// @notice Deploys the wstETH module using the factory's Seaport and wrapped native token.
+contract DeploySeavaultYieldOfferModule is Script {
+    error UnsupportedYieldOfferRoute();
+
+    function run() external returns (address module) {
+        SeavaultFactory factory = SeavaultFactory(vm.envAddress("FACTORY"));
+        address seaport = factory.seaport();
+        address wNative = factory.wNative();
+
+        vm.broadcast();
+        module = YieldOfferModuleDeployment.deploy(seaport, wNative);
+        if (module == address(0)) revert UnsupportedYieldOfferRoute();
+
+        console2.log("yield offer module", module);
+    }
+}

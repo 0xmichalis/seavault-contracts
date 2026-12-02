@@ -4,8 +4,10 @@ pragma solidity 0.8.28;
 import {ContractOffererInterface} from "seaport-types/src/interfaces/ContractOffererInterface.sol";
 import {ItemType} from "seaport-types/src/lib/ConsiderationEnums.sol";
 
+import {ISeavaultHookModule} from "./ISeavaultHookModule.sol";
+
 /// @notice Opt-in settlement of WETH bids from the vault's wstETH balance.
-interface ISeavaultYieldOffers is ContractOffererInterface {
+interface ISeavaultYieldOffers is ContractOffererInterface, ISeavaultHookModule {
     event YieldOfferFundingUpdated(uint128 maxWstethPerWeth, uint64 revision);
     event YieldOfferCancelled(bytes32 indexed digest);
     event YieldOfferFilled(bytes32 indexed digest, uint256 wethAmount, uint256 wstethSpent);
@@ -34,9 +36,6 @@ interface ISeavaultYieldOffers is ContractOffererInterface {
     /// @dev Only the owner can change the rate. Zero disables settlement. Changing the rate
     ///      invalidates outstanding yield offers.
     function setYieldOfferFunding(uint128 maxWstethPerWeth) external;
-
-    /// @notice Clears the rate and invalidates signed offers. Only the vault may notify the module.
-    function onVaultOwnershipChanged() external;
 
     /// @notice Canonical wstETH reserve token configured for the module.
     function yieldReserveToken() external view returns (address);

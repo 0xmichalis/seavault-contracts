@@ -15,6 +15,7 @@ import {
 import {Seavault} from "../src/Seavault.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
+import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 import {BaseFork} from "./helpers/BaseFork.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {MockERC721} from "./mocks/TokenMocks.sol";
@@ -65,10 +66,13 @@ contract SeavaultYieldOffersForkTest is BaseFork {
             SeavaultFactory factory = new SeavaultFactory(
                 address(SEAPORT), OPENSEA_CONDUIT, address(this), route.weth, address(0)
             );
-            vault = factory.createVault(bytes32(0), keeper);
+            address module = YieldOfferModuleDeployment.deploy(address(SEAPORT), route.weth);
+            assertNotEq(module, address(0));
+            factory.setModuleAllowed(module, true);
+            vault = factory.createVault(bytes32(0), keeper, module);
             yieldOffers = ISeavaultYieldOffers(address(vault));
-            assertGt(factory.yieldOfferModule().code.length, 0);
-            assertEq(vault.yieldOfferModule(), factory.yieldOfferModule());
+            factory.setModuleAllowed(module, false);
+            assertEq(vault.hookModule(), module);
 
             PolicyFixture.Rule memory rule = PolicyFixture.bounds(address(nft), PRICE, PRICE);
             vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(rule));

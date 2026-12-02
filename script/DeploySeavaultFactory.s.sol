@@ -5,8 +5,6 @@ import {Script, console2} from "forge-std/Script.sol";
 
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {ICreateX} from "../src/interfaces/ICreateX.sol";
-import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
-import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 
 /// @notice Deploys `SeavaultFactory` through CreateX's CREATE3 factory, so every chain gets the
 ///         same factory address for a given (deployer, salt seed) pair even though each chain's
@@ -209,7 +207,6 @@ contract DeploySeavaultFactory is Script {
             "factory wiring does not match deployment"
         );
         address implementation = address(deployment.factory.vaultImplementation());
-        address yieldOfferModule = _verifyYieldOfferModule(deployment);
         // Resolve the constructor-patched immutables in the local simulation using the deployed
         // factory address. The clone's delegate target is authenticated by its exact runtime.
         address expectedImplementation = vm.deployCode(
@@ -219,8 +216,7 @@ contract DeploySeavaultFactory is Script {
                 deployment.conduit,
                 address(deployment.factory),
                 deployment.wNative,
-                deployment.usdc,
-                yieldOfferModule
+                deployment.usdc
             )
         );
         require(
@@ -246,36 +242,10 @@ contract DeploySeavaultFactory is Script {
         vm.serializeAddress(object, "wNative", deployment.wNative);
         vm.serializeAddress(object, "usdc", deployment.usdc);
         vm.serializeAddress(object, "vaultImplementation", implementation);
-        vm.serializeAddress(object, "yieldOfferModule", yieldOfferModule);
-        vm.serializeBytes32(
-            object,
-            "yieldOfferModuleCodeHash",
-            yieldOfferModule == address(0) ? bytes32(0) : yieldOfferModule.codehash
-        );
         vm.serializeBytes32(object, "factoryRuntimeCodeHash", address(deployment.factory).codehash);
         string memory json =
             vm.serializeBytes32(object, "vaultImplementationCodeHash", implementation.codehash);
         return _writeRecord(json, address(deployment.factory));
-    }
-
-    function _verifyYieldOfferModule(DeploymentRecord memory deployment)
-        private
-        returns (address module)
-    {
-        module = deployment.factory.yieldOfferModule();
-        (address reserve, IV3SwapRouter router) =
-            YieldOfferModuleDeployment.route(deployment.wNative);
-        if (reserve == address(0)) {
-            require(module == address(0), "unexpected yield offer module");
-            return module;
-        }
-        address expected = vm.deployCode(
-            "SeavaultYieldOfferModule.sol:SeavaultYieldOfferModule",
-            abi.encode(deployment.seaport, deployment.wNative, reserve, router)
-        );
-        require(
-            module.codehash == expected.codehash, "yield offer module does not match current build"
-        );
     }
 
     function _writeRecord(string memory json, address factory)
@@ -302,11 +272,9 @@ contract DeploySeavaultFactory is Script {
         address owner,
         address wNative,
         address usdc
-    ) public view returns (bytes memory) {
-        // Read the build artifact so the script need not embed the factory and its dependencies.
+    ) public pure returns (bytes memory) {
         return abi.encodePacked(
-            vm.getCode("SeavaultFactory.sol:SeavaultFactory"),
-            abi.encode(seaport, conduit, owner, wNative, usdc)
+            type(SeavaultFactory).creationCode, abi.encode(seaport, conduit, owner, wNative, usdc)
         );
     }
 

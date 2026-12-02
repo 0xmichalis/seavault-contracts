@@ -256,17 +256,29 @@ leaves existing sessions active until they expire or OpenSea revokes them.
     src/libraries/SeaportOrderHash.sol       Seaport digest re-derivation
     src/libraries/SeavaultClone.sol          fixed-target clone creation code
     script/DeploySeavaultFactory.s.sol      CREATE3 deployment of the factory
+    script/DeploySeavaultYieldOfferModule.s.sol  wstETH hook module deployment
     script/CreateVault.s.sol                vault creation through the factory
     test/*.t.sol                            policy, admin, signature-encoding tests
     test/*.fork.t.sol                       real Seaport, conduit and CreateX
 
+## Hook modules
+
+The factory owner uses `setModuleAllowed(module, true)` to approve a module's runtime code hash.
+Modules advertise the `ISeavaultHookModule` lifecycle interface through ERC-165. The factory checks
+the approved hash when a creator selects that module with `createVault(salt, keeper, module)`.
+The clone stores the selected address in its own runtime bytecode. `hookModule()` returns that
+address, or zero for a vault created without a module. Vault address prediction still depends on
+the factory, creator and salt.
+
+The module executes with vault authority through delegatecall. Approve reviewed standalone modules
+with fixed implementations. Removing an approval affects future creations. Each existing vault
+keeps its module, which receives an ownership-change callback to clear owner-specific permissions.
+
 ## wstETH-backed bids
 
-The factory deploys one shared hook module for each supported factory deployment. Its address is
-fixed in the vault implementation, and `yieldOfferModule()` returns zero when the route is
-unavailable. Call the `ISeavaultYieldOffers` interface at the vault address. The vault delegates
-those calls to the module, which uses the vault's balances and its own storage namespace in that
-vault. Seaport sees the vault as the offerer.
+Select an approved `SeavaultYieldOfferModule` during vault creation. Call the
+`ISeavaultYieldOffers` interface at the vault address. The module uses the vault's balances and
+its own storage namespace in that vault. Seaport sees the vault as the offerer.
 
 On Ethereum and Base, the owner can deposit canonical wstETH and opt into funding WETH bids with
 `setYieldOfferFunding(maxWstethPerWeth)`. The rate is denominated in wstETH wei per 1 WETH of
@@ -292,8 +304,8 @@ the NFT to the vault and consumes the vault's temporary WETH allowance before `r
 confirms the fill. Yield offers settle one at a time per vault.
 
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
-marketplace requires that marketplace's integration. Existing vaults point to a fixed implementation,
-so using this feature requires a vault created by a factory with this version.
+marketplace requires that marketplace's integration. Using this feature requires a vault created
+with the wstETH module.
 
 ## Signature blob
 

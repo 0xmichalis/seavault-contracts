@@ -70,10 +70,8 @@ contract SeavaultYieldOffersTest is VaultTest {
         SeavaultYieldOfferModule module = new SeavaultYieldOfferModule(
             address(seaport), WETH, WSTETH, IV3SwapRouter(address(ROUTER))
         );
-        implementation = new Seavault(
-            address(seaport), conduit, address(subscriptions), WETH, usdc, address(module)
-        );
-        vault = newVault(owner, keeper, keccak256("yield vault"));
+        implementation = new Seavault(address(seaport), conduit, address(subscriptions), WETH, usdc);
+        vault = newVault(owner, keeper, keccak256("yield vault"), address(module));
         yieldOffers = ISeavaultYieldOffers(address(vault));
         vm.prank(owner);
         vault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
@@ -101,8 +99,8 @@ contract SeavaultYieldOffersTest is VaultTest {
         assertEq(yieldOffers.yieldFundingRevision(), 1);
     }
 
-    function test_yieldOfferRouteMatchesWrappedNative() public {
-        assertEq(unsupportedVault.yieldOfferModule(), address(0));
+    function test_vaultWithoutModuleDoesNotExposeYieldOffers() public {
+        assertEq(unsupportedVault.hookModule(), address(0));
         vm.prank(owner);
         vm.expectRevert(bytes(""));
         ISeavaultYieldOffers(address(unsupportedVault)).setYieldOfferFunding(RATE);
@@ -348,9 +346,10 @@ contract SeavaultYieldOffersTest is VaultTest {
 
     function test_sharedModuleKeepsVaultSettingsAndSignaturesIndependent() public {
         _setRate(RATE);
-        Seavault otherVault = newVault(stranger, keeper, keccak256("second yield vault"));
+        Seavault otherVault =
+            newVault(stranger, keeper, keccak256("second yield vault"), vault.hookModule());
         ISeavaultYieldOffers otherOffers = ISeavaultYieldOffers(address(otherVault));
-        assertEq(otherVault.yieldOfferModule(), vault.yieldOfferModule());
+        assertEq(otherVault.hookModule(), vault.hookModule());
         assertEq(otherOffers.maxWstethPerWeth(), 0);
 
         vm.startPrank(stranger);

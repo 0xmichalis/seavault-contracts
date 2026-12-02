@@ -27,10 +27,11 @@ import {
     OrderParameters
 } from "seaport-types/src/lib/ConsiderationStructs.sol";
 
-import {ISeavaultYieldOffers} from "./interfaces/ISeavaultYieldOffers.sol";
+import {ISeavaultHookModule} from "./interfaces/ISeavaultHookModule.sol";
 import {IVaultOwnershipRegistry} from "./interfaces/IVaultOwnershipRegistry.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
+import {SeavaultClone} from "./libraries/SeavaultClone.sol";
 
 uint256 constant MAX_POLICY_DEPTH = 10;
 uint256 constant MAX_TOKEN_FLOORS = 64;
@@ -100,9 +101,6 @@ contract Seavault is Ownable2Step, IERC1271 {
 
     address private immutable wNative;
     address private immutable usdc;
-
-    /// @notice Factory-selected hook module, or zero when unavailable.
-    address public immutable yieldOfferModule;
 
     /// @notice Hot key authorized to sign orders on the vault's behalf.
     address public keeper;
@@ -194,8 +192,7 @@ contract Seavault is Ownable2Step, IERC1271 {
         address conduit_,
         address factory_,
         address wNative_,
-        address usdc_,
-        address yieldOfferModule_
+        address usdc_
     ) Ownable(address(this)) {
         if (
             seaport_ == address(0) || conduit_ == address(0) || factory_ == address(0)
@@ -217,7 +214,6 @@ contract Seavault is Ownable2Step, IERC1271 {
         wNative = wNative_;
         usdc = usdc_;
         seaportVersionHash = versionHash;
-        yieldOfferModule = yieldOfferModule_;
     }
 
     /// @notice Sets the owner, keeper and policy defaults on a new clone.
@@ -499,10 +495,10 @@ contract Seavault is Ownable2Step, IERC1271 {
                 autoWithdrawEnabled = false;
                 emit AutoWithdrawEnabledUpdated(false);
             }
-            if (yieldOfferModule != address(0)) {
+            if (hookModule() != address(0)) {
                 // Enter the module with the vault as caller for its ownership notification.
                 Address.functionCall(
-                    address(this), abi.encodeCall(ISeavaultYieldOffers.onVaultOwnershipChanged, ())
+                    address(this), abi.encodeCall(ISeavaultHookModule.onVaultOwnershipChanged, ())
                 );
             }
         }
@@ -600,9 +596,15 @@ contract Seavault is Ownable2Step, IERC1271 {
 
     receive() external payable {}
 
+    /// @notice Hook module selected when this vault was deployed, or zero for a vault with no module.
+    function hookModule() public view returns (address) {
+        return SeavaultClone.moduleAddress();
+    }
+
     fallback(bytes calldata input) external returns (bytes memory) {
-        if (yieldOfferModule == address(0)) revert();
-        return Address.functionDelegateCall(yieldOfferModule, input);
+        address module = hookModule();
+        if (module == address(0)) revert();
+        return Address.functionDelegateCall(module, input);
     }
 
     /*//////////////////////////////////////////////////////////////

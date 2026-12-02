@@ -54,9 +54,8 @@ abstract contract VaultTest is Test {
         nft = new MockERC721();
         edition = new MockERC1155();
         weth = new MockWETH();
-        implementation = new Seavault(
-            address(seaport), conduit, address(subscriptions), address(weth), usdc, address(0)
-        );
+        implementation =
+            new Seavault(address(seaport), conduit, address(subscriptions), address(weth), usdc);
         vault = newVault(owner, keeper, keccak256("primary"));
         PolicyFixture.assign(nftPolicy, address(nft), FLOOR, CEILING);
         PolicyFixture.assign(editionPolicy, address(edition), FLOOR, CEILING);
@@ -67,14 +66,28 @@ abstract contract VaultTest is Test {
     }
 
     function newClone(Seavault target, bytes32 salt) internal returns (Seavault) {
-        return Seavault(payable(Create2.deploy(0, salt, SeavaultClone.initCode(address(target)))));
+        return newClone(target, salt, address(0));
+    }
+
+    function newClone(Seavault target, bytes32 salt, address module) internal returns (Seavault) {
+        return
+            Seavault(
+                payable(Create2.deploy(0, salt, SeavaultClone.initCode(address(target), module)))
+            );
     }
 
     function newVault(address vaultOwner, address vaultKeeper, bytes32 salt)
         internal
+        returns (Seavault)
+    {
+        return newVault(vaultOwner, vaultKeeper, salt, address(0));
+    }
+
+    function newVault(address vaultOwner, address vaultKeeper, bytes32 salt, address module)
+        internal
         returns (Seavault instance)
     {
-        instance = newClone(implementation, salt);
+        instance = newClone(implementation, salt, module);
         vm.prank(address(subscriptions));
         instance.initialize(vaultOwner, vaultKeeper);
     }
