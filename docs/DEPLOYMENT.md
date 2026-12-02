@@ -23,11 +23,11 @@ salt seed on every chain** — the script aborts if the broadcaster does not mat
 ```sh
 # 1. Predict the factory address; no key needed, and any chain gives the same answer
 forge script script/DeploySeavaultFactory.s.sol --sig "predict(address,string)" \
-  0xDEPLOYER seavault-factory-v3 --rpc-url base
+  0xDEPLOYER seavault-factory-v4 --rpc-url base
 
 # 2. Deploy the factory, per chain. FACTORY_OWNER (default: the deployer) becomes the fee
 #    admin and initial fee recipient
-FACTORY_SALT_SEED=seavault-factory-v3 \
+FACTORY_SALT_SEED=seavault-factory-v4 \
   W_NATIVE=0x4200000000000000000000000000000000000006 \
   USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
   forge script script/DeploySeavaultFactory.s.sol --rpc-url base --account deployer \
@@ -49,8 +49,10 @@ the chain's canonical wrapped native token. Set `USDC` to the chain's
 where one exists. On a chain without Circle-issued USDC, leave `USDC` unset so it defaults to
 zero.
 
-Set `FACTORY_SALT_SEED` explicitly for deployment. Use `seavault-factory-v3` for the clone factory.
-The script rejects the reserved `seavault-factory-v1` seed.
+Set `FACTORY_SALT_SEED` explicitly for deployment. Use `seavault-factory-v4` for the current build.
+The script rejects the reserved `seavault-factory-v1` and `seavault-factory-v3` seeds: each already
+holds a factory with earlier vault code on Ethereum, and reusing one on another chain would put
+different logic behind the same address.
 A new factory seed yields a fresh factory and a fresh set of vault addresses, which is how you
 roll out a new vault version. A new vault salt can create a replacement after the owner
 transfers their current vault away.
@@ -84,7 +86,7 @@ After the deployment confirms, generate its public record with the same contract
 `FACTORY_SALT_SEED` used to deploy:
 
 ```sh
-FACTORY_SALT_SEED=seavault-factory-v3 \
+FACTORY_SALT_SEED=seavault-factory-v4 \
   forge script --root . script/DeploySeavaultFactory.s.sol --sig "record()" --rpc-url base
 ```
 

@@ -43,7 +43,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
         vm.chainId(31_337);
         vm.roll(100);
         recorder = new DeploymentRecorder();
-        seed = "seavault-factory-v3";
+        seed = "seavault-factory-v4";
         address seaport = address(new MockSeaport());
         factory =
             new SeavaultFactory(seaport, recorder.OPENSEA_CONDUIT(), initialOwner, wNative, usdc);
@@ -113,7 +113,11 @@ contract DeploySeavaultFactoryRecordTest is Test {
         vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
         recorder.record("no-broadcast.json");
 
+        // Each of these seeds already holds a factory with earlier vault code on Ethereum.
         vm.setEnv("FACTORY_SALT_SEED", "seavault-factory-v1");
+        vm.expectRevert(DeploySeavaultFactory.LegacyFactorySaltSeed.selector);
+        recorder.run();
+        vm.setEnv("FACTORY_SALT_SEED", "seavault-factory-v3");
         vm.expectRevert(DeploySeavaultFactory.LegacyFactorySaltSeed.selector);
         recorder.run();
     }
