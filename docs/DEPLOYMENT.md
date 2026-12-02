@@ -121,10 +121,10 @@ The vault owner sets the parameters below.
 2. Give the tokens that need their own listing floor an entry in their collection's row of the
    snapshot. Add the entry to every row of that collection, native and USDC: its floor in that
    currency, or zero to keep the token out of that currency. A token missing from a row sells at
-   that row's floor. A positive floor, a token's included, is raised to at least the ceiling when
-   the vault validates listings. Token floors change with the root, which bumps the Seaport counter
-   and retires outstanding orders, so settle them before the keeper starts posting and change the
-   ones that belong together in one snapshot.
+   that row's floor. A positive floor, including a token's own, is raised to at least the ceiling
+   when the vault validates listings. Token floors change with the root, which bumps the Seaport
+   counter and retires outstanding orders, so settle them before the keeper starts posting and
+   change the ones that belong together in one snapshot.
 3. Call `setConduitApprovalForAll(collection, true)` for every collection the vault sells from.
 4. Call `setConduitAllowance` with a finite amount for each of wrapped native and USDC the vault
    will bid or buy in. The allowance caps spending in the approved token. The keeper can wrap
