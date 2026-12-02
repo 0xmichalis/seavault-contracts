@@ -9,6 +9,7 @@ import {ISeavaultHookModule} from "./ISeavaultHookModule.sol";
 /// @notice Opt-in settlement of WETH bids from the vault's wstETH balance.
 interface ISeavaultYieldOffers is ContractOffererInterface, ISeavaultHookModule {
     event YieldOfferFundingUpdated(uint128 maxWstethPerWeth, uint64 revision);
+    event YieldOfferAllowanceUpdated(uint256 allowance);
     event YieldOfferCancelled(bytes32 indexed digest);
     event YieldOfferFilled(bytes32 indexed digest, uint256 wethAmount, uint256 wstethSpent);
 
@@ -19,6 +20,7 @@ interface ISeavaultYieldOffers is ContractOffererInterface, ISeavaultHookModule 
     error InvalidYieldOfferContext();
     error YieldOfferClosed();
     error UnsettledYieldOffer();
+    error YieldOfferAllowanceExceeded(uint256 allowance, uint256 spent);
 
     struct YieldOffer {
         address collection;
@@ -37,11 +39,20 @@ interface ISeavaultYieldOffers is ContractOffererInterface, ISeavaultHookModule 
     ///      invalidates outstanding yield offers.
     function setYieldOfferFunding(uint128 maxWstethPerWeth) external;
 
+    /// @notice Sets how much wstETH yield offers may still spend. Keep it finite: it is the hard
+    ///         cap on what a compromised keeper can spend from the reserve.
+    /// @dev Only the owner can change it. Every fill draws it down by the wstETH it swaps, and an
+    ///      ownership transfer clears it.
+    function setYieldOfferAllowance(uint256 allowance) external;
+
     /// @notice Canonical wstETH reserve token configured for the module.
     function yieldReserveToken() external view returns (address);
 
     /// @notice The owner's current wstETH input rate. Zero disables funding.
     function maxWstethPerWeth() external view returns (uint128);
+
+    /// @notice wstETH that yield offers may still spend.
+    function yieldOfferAllowance() external view returns (uint256);
 
     /// @notice Signatures bind to this revision, which advances on funding and ownership changes.
     function yieldFundingRevision() external view returns (uint64);
