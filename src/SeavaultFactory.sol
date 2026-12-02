@@ -81,8 +81,7 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     /// @notice Off-schedule prices for individual vaults, e.g. zero for partner vaults.
     mapping(address vault => PriceOverride) public priceOverrides;
 
-    /// @notice The single vault currently owned by a wallet, or zero if it has none.
-    mapping(address owner => address vault) public ownedVaultOf;
+    mapping(address owner => EnumerableSet.AddressSet vaults) private _ownedVaults;
     mapping(address pendingOwner => EnumerableSet.AddressSet vaults) private _pendingVaults;
 
     /// @inheritdoc ISubscriptionRegistry
@@ -110,7 +109,6 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     error ZeroAddress();
     error DuplicatePaymentToken(address token);
     error VaultAlreadyExists(bytes32 salt);
-    error VaultAlreadyOwned(address owner);
     error NotAVault(address vault);
     error SubscriptionNotRequired(address vault);
     error NoPeriods();
@@ -145,7 +143,6 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     function createVault(bytes32 salt, address keeper) external payable returns (Seavault vault) {
         if (keeper == address(0)) revert ZeroAddress();
         if (vaultOf[msg.sender][salt] != address(0)) revert VaultAlreadyExists(salt);
-        if (ownedVaultOf[msg.sender] != address(0)) revert VaultAlreadyOwned(msg.sender);
 
         vault = Seavault(
             payable(CREATE_X.deployCreate3(
@@ -157,7 +154,7 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
 
         vaultOf[msg.sender][salt] = address(vault);
         isVault[address(vault)] = true;
-        ownedVaultOf[msg.sender] = address(vault);
+        _ownedVaults[msg.sender].add(address(vault));
         paidThrough[address(vault)] = block.timestamp + trialPeriod;
 
         if (msg.value != 0) Address.sendValue(payable(address(vault)), msg.value);
@@ -175,7 +172,21 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
             );
     }
 
-    /// @notice Pending ownership proposals for this wallet; acceptance requires an empty owner slot.
+    /// @notice Vaults this wallet currently owns, whoever created them.
+    /// @dev Returns at most 100 addresses, starting at `offset`. Ordering can change after transfers.
+    function ownedVaultsOf(address owner, uint256 offset, uint256 limit)
+        external
+        view
+        returns (address[] memory)
+    {
+        EnumerableSet.AddressSet storage vaults = _ownedVaults[owner];
+        uint256 length = vaults.length();
+        if (offset >= length) return new address[](0);
+        uint256 size = Math.min(limit, Math.min(MAX_DISCOVERY_PAGE_SIZE, length - offset));
+        return vaults.values(offset, offset + size);
+    }
+
+    /// @notice Pending ownership proposals for this wallet.
     /// @dev Returns at most 100 addresses, starting at `offset`. Ordering can change after transfers.
     function pendingVaultsOf(address pendingOwner, uint256 offset, uint256 limit)
         external
@@ -196,9 +207,8 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
         address currentOwner = vault.owner();
         address currentPendingOwner = vault.pendingOwner();
         if (previousOwner != currentOwner) {
-            if (ownedVaultOf[currentOwner] != address(0)) revert VaultAlreadyOwned(currentOwner);
-            delete ownedVaultOf[previousOwner];
-            ownedVaultOf[currentOwner] = msg.sender;
+            _ownedVaults[previousOwner].remove(msg.sender);
+            _ownedVaults[currentOwner].add(msg.sender);
         }
         if (previousPendingOwner != currentPendingOwner) {
             if (previousPendingOwner != address(0)) {

@@ -53,23 +53,30 @@ contract SeavaultFactoryForkTest is BaseFork {
 
         assertEq(factory.vaultOf(alice, SALT), address(vault));
         assertTrue(factory.isVault(address(vault)));
-        assertEq(factory.ownedVaultOf(alice), address(vault));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(vault)));
     }
 
-    function test_allowsOneVaultPerCurrentOwner() public {
+    function test_ownerCanCreateSeveralVaults() public {
+        bytes32 secondSalt = keccak256("secondary");
         vm.startPrank(alice);
         Seavault first = factory.createVault(SALT, aliceKeeper);
-        vm.expectRevert(abi.encodeWithSelector(SeavaultFactory.VaultAlreadyOwned.selector, alice));
-        factory.createVault(keccak256("secondary"), aliceKeeper);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        Seavault second = factory.createVault(secondSalt, bobKeeper);
         vm.stopPrank();
 
         vm.prank(bob);
         Seavault bobsVault = factory.createVault(SALT, bobKeeper);
 
-        assertTrue(address(first) != address(bobsVault));
-        assertEq(factory.ownedVaultOf(alice), address(first));
-        assertEq(factory.ownedVaultOf(bob), address(bobsVault));
-        assertEq(bobsVault.owner(), bob);
+        assertEq(address(second), factory.predictVault(alice, secondSalt));
+        assertEq(factory.vaultOf(alice, secondSalt), address(second));
+        assertTrue(factory.isVault(address(second)));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _two(address(first), address(second)));
+        assertEq(factory.ownedVaultsOf(bob, 0, 100), _one(address(bobsVault)));
+        assertEq(second.owner(), alice);
+        // Each vault keeps its own keeper and its own paid time.
+        assertEq(first.keeper(), aliceKeeper);
+        assertEq(second.keeper(), bobKeeper);
+        assertEq(factory.paidThrough(address(second)), factory.paidThrough(address(first)) + 1 days);
     }
 
     function test_firstNativeDepositCreatesAndFundsVaultInOneTransaction() public {
@@ -79,7 +86,7 @@ contract SeavaultFactoryForkTest is BaseFork {
 
         assertEq(address(vault).balance, 1 ether);
         assertEq(address(factory).balance, 0);
-        assertEq(factory.ownedVaultOf(alice), address(vault));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(vault)));
     }
 
     function test_clonesShareCodeAndKeepIndependentState() public {
@@ -103,14 +110,14 @@ contract SeavaultFactoryForkTest is BaseFork {
 
         vm.prank(alice);
         vault.transferOwnership(bob);
-        assertEq(factory.ownedVaultOf(alice), address(vault));
-        assertEq(factory.ownedVaultOf(bob), address(0));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(vault)));
+        assertEq(factory.ownedVaultsOf(bob, 0, 100).length, 0);
         assertEq(factory.pendingVaultsOf(bob, 0, 100), _one(address(vault)));
 
         vm.prank(bob);
         vault.acceptOwnership();
-        assertEq(factory.ownedVaultOf(alice), address(0));
-        assertEq(factory.ownedVaultOf(bob), address(vault));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100).length, 0);
+        assertEq(factory.ownedVaultsOf(bob, 0, 100), _one(address(vault)));
         assertEq(factory.pendingVaultsOf(bob, 0, 100).length, 0);
         assertEq(factory.vaultOf(alice, SALT), address(vault));
         assertEq(vault.keeper(), aliceKeeper);
@@ -127,7 +134,7 @@ contract SeavaultFactoryForkTest is BaseFork {
         vm.stopPrank();
         assertEq(factory.pendingVaultsOf(factoryOwner, 0, 100).length, 0);
         assertEq(factory.pendingVaultsOf(address(0), 0, 100).length, 0);
-        assertEq(factory.ownedVaultOf(alice), address(vault));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(vault)));
     }
 
     function test_ownerLookupFollowsRepeatedAndSelfTransfers() public {
@@ -142,17 +149,17 @@ contract SeavaultFactoryForkTest is BaseFork {
         vm.prank(alice);
         first.acceptOwnership();
 
-        assertEq(factory.ownedVaultOf(alice), address(first));
-        assertEq(factory.ownedVaultOf(bob), address(0));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(first)));
+        assertEq(factory.ownedVaultsOf(bob, 0, 100).length, 0);
         assertEq(factory.pendingVaultsOf(alice, 0, 100).length, 0);
         vm.prank(alice);
         first.transferOwnership(alice);
         vm.prank(alice);
         first.acceptOwnership();
-        assertEq(factory.ownedVaultOf(alice), address(first));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(first)));
     }
 
-    function test_cannotAcceptAnotherVaultWhileAlreadyOwningOne() public {
+    function test_ownerCanAcceptAnotherVaultWhileOwningOne() public {
         vm.prank(alice);
         Seavault incoming = factory.createVault(SALT, aliceKeeper);
         vm.prank(alice);
@@ -160,14 +167,31 @@ contract SeavaultFactoryForkTest is BaseFork {
         vm.prank(bob);
         Seavault existing = factory.createVault(SALT, bobKeeper);
 
-        vm.expectRevert(abi.encodeWithSelector(SeavaultFactory.VaultAlreadyOwned.selector, bob));
         vm.prank(bob);
         incoming.acceptOwnership();
-        assertEq(incoming.owner(), alice);
-        assertEq(incoming.pendingOwner(), bob);
-        assertEq(factory.ownedVaultOf(alice), address(incoming));
-        assertEq(factory.ownedVaultOf(bob), address(existing));
-        assertEq(factory.pendingVaultsOf(bob, 0, 100), _one(address(incoming)));
+        assertEq(incoming.owner(), bob);
+        assertEq(incoming.pendingOwner(), address(0));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100).length, 0);
+        assertEq(factory.ownedVaultsOf(bob, 0, 100), _two(address(existing), address(incoming)));
+        assertEq(factory.pendingVaultsOf(bob, 0, 100).length, 0);
+    }
+
+    function test_transferringOneOfSeveralVaultsKeepsTheOthers() public {
+        vm.startPrank(alice);
+        Seavault first = factory.createVault(SALT, aliceKeeper);
+        Seavault second = factory.createVault(keccak256("secondary"), aliceKeeper);
+        Seavault third = factory.createVault(keccak256("tertiary"), aliceKeeper);
+        first.transferOwnership(bob);
+        vm.stopPrank();
+        assertEq(factory.ownedVaultsOf(alice, 0, 100).length, 3);
+
+        vm.prank(bob);
+        first.acceptOwnership();
+        // The last vault takes the place of the one that left.
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _two(address(third), address(second)));
+        assertEq(factory.ownedVaultsOf(bob, 0, 100), _one(address(first)));
+        assertEq(second.owner(), alice);
+        assertEq(third.owner(), alice);
     }
 
     function test_canCreateAgainAfterTransferringOwnedVault() public {
@@ -179,8 +203,8 @@ contract SeavaultFactoryForkTest is BaseFork {
         first.acceptOwnership();
         vm.prank(alice);
         Seavault replacement = factory.createVault(keccak256("replacement"), aliceKeeper);
-        assertEq(factory.ownedVaultOf(alice), address(replacement));
-        assertEq(factory.ownedVaultOf(bob), address(first));
+        assertEq(factory.ownedVaultsOf(alice, 0, 100), _one(address(replacement)));
+        assertEq(factory.ownedVaultsOf(bob, 0, 100), _one(address(first)));
         assertEq(factory.vaultOf(alice, SALT), address(first));
     }
 
@@ -212,9 +236,35 @@ contract SeavaultFactoryForkTest is BaseFork {
         assertEq(factory.pendingVaultsOf(bob, type(uint256).max, 100).length, 0);
     }
 
+    function test_ownedVaultPagesAreBounded() public {
+        address first;
+        address last;
+        vm.startPrank(alice);
+        for (uint256 i; i < 101; ++i) {
+            last = address(factory.createVault(bytes32(i), aliceKeeper));
+            if (i == 0) first = last;
+        }
+        vm.stopPrank();
+
+        address[] memory owned = factory.ownedVaultsOf(alice, 0, type(uint256).max);
+        assertEq(owned.length, 100);
+        assertEq(owned[0], first);
+        assertEq(factory.ownedVaultsOf(alice, 100, 100), _one(last));
+        assertEq(factory.ownedVaultsOf(alice, 99, 1).length, 1);
+        assertEq(factory.ownedVaultsOf(alice, 101, 100).length, 0);
+        assertEq(factory.ownedVaultsOf(alice, 0, 0).length, 0);
+        assertEq(factory.ownedVaultsOf(alice, type(uint256).max, 100).length, 0);
+    }
+
     function _one(address vault) private pure returns (address[] memory result) {
         result = new address[](1);
         result[0] = vault;
+    }
+
+    function _two(address first, address second) private pure returns (address[] memory result) {
+        result = new address[](2);
+        result[0] = first;
+        result[1] = second;
     }
 
     function test_rejectsReusedSalt() public {

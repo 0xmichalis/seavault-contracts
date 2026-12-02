@@ -78,14 +78,14 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   `vaultOf(creator, salt)` remains a creation lookup, and the vault's address stays tied to that
   creator: on a chain where the vault does not exist yet, only the creator can create it, and they
   own it there whoever owns it elsewhere. Check a vault's code and `owner()` on each chain before
-  sending assets to its address. The factory's `ownedVaultOf(owner)` maps each wallet to its single current vault. Creating
-  another or accepting another transfer from the same factory while already owning a vault reverts. After transferring
-  a vault away, the wallet may create a replacement with a fresh salt.
-  `pendingVaultsOf(recipient, offset, limit)` discovers incoming transfer proposals in pages of
-  at most 100 addresses. Proposals do not reserve the recipient's ownership slot or prevent creation.
-  Transfers update the ownership mapping and pending set atomically in constant time; there is
-  no creator array. Pending set ordering can change after a transfer, so refresh discovery when
-  ownership changes. Creation history is available from `VaultCreated` events.
+  sending assets to its address. A wallet can own any number of vaults from one factory, created
+  under different salts or received through transfers. Each vault has its own keeper, policy,
+  allowances and subscription. `ownedVaultsOf(owner, offset, limit)` discovers the vaults a wallet
+  currently owns and `pendingVaultsOf(recipient, offset, limit)` its incoming transfer proposals,
+  both in pages of at most 100 addresses. Transfers update the owned and pending sets atomically
+  in constant time; there is no creator array. Ordering in either set can change after a transfer,
+  so refresh discovery when ownership changes. Creation history is available from `VaultCreated`
+  events.
 
 `createVault` accepts a native deposit and forwards it to the new vault in the same transaction.
 An application can make Deposit the first interaction: native funds deploy and fund in one

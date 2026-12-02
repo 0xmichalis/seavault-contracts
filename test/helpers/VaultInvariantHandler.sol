@@ -619,8 +619,10 @@ contract VaultInvariantHandler is Test {
     function assertAuthority() public view {
         assertEq(vault.owner(), owners[ownerIndex]);
         assertEq(vault.keeper(), _keeper());
-        assertEq(factory.ownedVaultOf(owners[ownerIndex]), address(vault));
-        assertEq(factory.ownedVaultOf(owners[1 - ownerIndex]), address(0));
+        address[] memory owned = factory.ownedVaultsOf(owners[ownerIndex], 0, 2);
+        assertEq(owned.length, 1);
+        assertEq(owned[0], address(vault));
+        assertEq(factory.ownedVaultsOf(owners[1 - ownerIndex], 0, 1).length, 0);
         assertEq(vault.nativeBuyAllowance(), expectedNativeAllowance, "native budget drift");
         assertEq(
             IERC20(WETH).allowance(address(vault), conduit),
