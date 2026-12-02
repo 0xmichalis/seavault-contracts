@@ -104,22 +104,18 @@ contract DeploySeavaultFactoryRecordTest is Test {
         );
     }
 
-    function test_runRejectsEmptySaltSeed() public {
+    /// @dev One test owns `FACTORY_SALT_SEED`: the variable is process-wide and the tests of a suite
+    ///      run in parallel, so separate tests would overwrite each other's seed.
+    function test_runAndRecordRejectUnusableSaltSeeds() public {
         vm.setEnv("FACTORY_SALT_SEED", "");
         vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
         recorder.run();
-    }
+        vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
+        recorder.record("no-broadcast.json");
 
-    function test_runRejectsLegacySaltSeed() public {
         vm.setEnv("FACTORY_SALT_SEED", "seavault-factory-v1");
         vm.expectRevert(DeploySeavaultFactory.LegacyFactorySaltSeed.selector);
         recorder.run();
-    }
-
-    function test_recordRejectsEmptySaltSeedBeforeReadingBroadcast() public {
-        vm.setEnv("FACTORY_SALT_SEED", "");
-        vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
-        recorder.record("no-broadcast.json");
     }
 
     function test_recordsConfirmedDeploymentAndCodeHashes() public {
