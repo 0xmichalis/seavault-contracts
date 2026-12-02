@@ -216,8 +216,9 @@ contract SeavaultSeaportEdgesForkTest is BaseFork {
         assertEq(vault.nativeBuyAllowance(), 9 * PRICE);
     }
 
-    /// A contract order needs no signature: Seaport asks the offerer to generate it instead. The
-    /// vault answers no such call, so an order of that type naming it never settles.
+    /// A contract order needs no signature: Seaport asks the offerer to generate it instead. A
+    /// vault without a hook module answers no such call, so an order of that type naming it never
+    /// settles.
     function test_unsignedContractOrderNamingTheVaultCannotFill() public {
         nft.mint(address(vault), 3);
         OrderComponents memory components = _listingBy(address(vault), 3, 1 wei, SEAPORT);

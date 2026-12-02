@@ -36,7 +36,8 @@ interface ISeavaultYieldOffers is ContractOffererInterface, ISeavaultHookModule 
 
     /// @notice Sets the maximum wstETH input, in wei per 1 WETH of seller proceeds.
     /// @dev Only the owner can change the rate. Zero disables settlement. Changing the rate
-    ///      invalidates outstanding yield offers.
+    ///      invalidates outstanding yield offers. The seller chooses the block and the pool price a
+    ///      fill swaps at, so budget for every fill to cost the full rate.
     function setYieldOfferFunding(uint128 maxWstethPerWeth) external;
 
     /// @notice Sets how much wstETH yield offers may still spend. Keep it finite: it is the hard

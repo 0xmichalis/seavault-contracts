@@ -272,9 +272,12 @@ The clone stores the selected address in its own runtime bytecode. `hookModule()
 address, or zero for a vault created without a module. Vault address prediction still depends on
 the factory, creator and salt.
 
-The module executes with vault authority through delegatecall. Approve reviewed standalone modules
-with fixed implementations. Removing an approval affects future creations. Each existing vault
-keeps its module, which receives an ownership-change callback to clear owner-specific permissions.
+The module executes with vault authority through delegatecall, so it can do anything the vault
+can, moving its assets included. Approve reviewed standalone modules with fixed implementations:
+the approved hash covers the module's own runtime code, not code it delegates to. Removing an
+approval affects future creations. Each existing vault keeps its module, which receives an
+ownership-change callback to clear owner-specific permissions. A vault can neither replace nor drop
+its module, so check `hookModule()` before creating a vault with one or accepting ownership of one.
 
 ## wstETH-backed bids
 
@@ -310,6 +313,10 @@ together if the price exceeds the owner's rate cap, the swap spends more than th
 allowance or the NFT transfer fails. Seaport transfers the NFT to the vault and consumes the
 vault's temporary WETH allowance before `ratifyOrder` confirms the fill. Yield offers settle one
 at a time per vault: a batch that names two fills the first and leaves the second open.
+
+The seller chooses the block a fill lands in and can move the pool price inside the same
+transaction, so the gap between the market rate and the rate cap is the seller's to take. Set the
+rate close to the market and budget for every fill to cost the full rate.
 
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
 marketplace requires that marketplace's integration. Using this feature requires a vault created

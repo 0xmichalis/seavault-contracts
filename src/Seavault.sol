@@ -483,9 +483,9 @@ contract Seavault is Ownable2Step, IERC1271 {
         factory.syncVaultOwnership(owner(), previousPendingOwner);
     }
 
-    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, conduit approvals and
-    ///      outstanding orders carry over, so an owner who does not trust the previous one has to
-    ///      replace them before funding the vault.
+    /// @dev Only the auto-withdraw opt-in and what the hook module ties to the owner are cleared.
+    ///      The keeper, policy root, conduit approvals and outstanding orders carry over, so an
+    ///      owner who does not trust the previous one has to replace them before funding the vault.
     function acceptOwnership() public override {
         address previousOwner = owner();
         address previousPendingOwner = pendingOwner();
