@@ -52,9 +52,10 @@ import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
 ///      Policy binds whenever Seaport asks, and Seaport stops asking once an order is validated
 ///      on-chain, which anyone can do with its signature, or partially filled. Every change that can
 ///      tighten what the keeper may sign therefore bumps the Seaport counter to retire those orders
-///      too: replacing the collection policy root, changing a token floor, and lowering `maxFeeBps`
-///      or `maxOrderDuration`. Orders outlive validation by at most twice the `maxOrderDuration` in
-///      force when the vault vouched: an order may neither span nor start further ahead than that.
+///      too: replacing the policy root, which holds every collection and token bound, and lowering
+///      `maxFeeBps` or `maxOrderDuration`. Orders outlive validation by at most twice the
+///      `maxOrderDuration` in force when the vault vouched: an order may neither span nor start
+///      further ahead than that.
 contract Seavault is Ownable2Step, IERC1271 {
     using SafeERC20 for IERC20;
 
@@ -74,6 +75,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     uint256 private constant DEFAULT_MAX_ORDER_DURATION = 30 days;
     uint256 private constant MAX_POLICY_DEPTH = 10;
     uint256 private constant MAX_POLICY_COLLECTIONS = 2 ** MAX_POLICY_DEPTH;
+    uint256 private constant MAX_TOKEN_FLOORS = 64;
 
     bytes32 private constant EIP712_DOMAIN_TYPEHASH = keccak256(
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -107,29 +109,27 @@ contract Seavault is Ownable2Step, IERC1271 {
     /// @notice Largest share of a sale, in basis points, that may be routed to non-vault recipients.
     uint256 public maxFeeBps;
 
-    /// @notice Owner's commitment to collection floors and ceilings. Zero disables listings, bids
-    ///         and buys.
+    /// @notice Owner's commitment to collection floors and ceilings and to the tokens with a floor
+    ///         of their own. Zero disables listings, bids and buys.
     bytes32 public policyRoot;
 
-    /// @notice Native-denominated per-token floor override. Zero falls back to the collection floor.
-    ///         A token with an override cannot be listed for USDC, which its floor does not price.
-    mapping(address collection => mapping(uint256 tokenId => uint256 floorPerUnit)) public
-        tokenListingFloor;
-
-    /// @notice One token's entry in `setTokenListingFloors`. A zero floor clears the override.
+    /// @notice A token's own floor, which replaces its collection's floor in the same currency. Zero
+    ///         keeps the token from being listed in that currency.
     struct TokenFloor {
-        address collection;
         uint256 tokenId;
         uint256 floorPerUnit;
     }
 
-    /// @notice The collection's minimum proceeds and maximum spend per NFT, the leaf's salt, and
-    ///         its inclusion proof against `policyRoot`. Amounts use the order currency's base units.
+    /// @notice The collection's minimum proceeds and maximum spend per NFT, its tokens with a floor
+    ///         of their own, the leaf's salt, and its inclusion proof against `policyRoot`. Amounts
+    ///         use the order currency's base units.
+    /// @dev The leaf commits to all of `tokenFloors`, so a witness cannot leave a token's floor out.
     struct CollectionWitness {
         address collection;
         uint256 floor;
         uint256 ceiling;
         bytes32 salt;
+        TokenFloor[] tokenFloors;
         bytes32[] siblings;
     }
 
@@ -142,9 +142,6 @@ contract Seavault is Ownable2Step, IERC1271 {
 
     event KeeperUpdated(address keeper);
     event PolicyRootUpdated(bytes32 indexed root);
-    event TokenListingFloorUpdated(
-        address indexed collection, uint256 indexed tokenId, uint256 floorPerUnit
-    );
     event MaxOrderDurationUpdated(uint256 maxOrderDuration);
     event MaxFeeBpsUpdated(uint256 maxFeeBps);
     event NativeBuyAllowanceUpdated(uint256 allowance);
@@ -169,7 +166,6 @@ contract Seavault is Ownable2Step, IERC1271 {
     error MalformedNativeItem(address token);
     error PaymentTokenNotAllowed(address token);
     error CollectionNotListable(address collection);
-    error TokenNotListableInUsdc(address collection, uint256 tokenId);
     error CollectionNotBiddable(address collection);
     error PriceBelowFloor(uint256 requiredProceeds, uint256 proceeds);
     error PriceAboveCeiling(uint256 maxSpend, uint256 spend);
@@ -343,28 +339,6 @@ contract Seavault is Ownable2Step, IERC1271 {
         emit PolicyRootUpdated(newRoot);
     }
 
-    /// @notice Sets tokens' own native-denominated listing floors and, when any of them changes,
-    ///         revokes outstanding orders once for the whole batch. An override still requires a
-    ///         collection witness so the vault can enforce the ceiling as well as the floor.
-    /// @dev The override replaces a collection floor the vault only sees inside a witness, so it
-    ///      cannot tell a higher floor from a lower one and treats every change as a tightening.
-    ///      Entries apply in order, so the last one for a token wins.
-    function setTokenListingFloors(TokenFloor[] calldata floors) external onlyOwner {
-        bool changed;
-        for (uint256 i; i < floors.length; ++i) {
-            TokenFloor calldata floor = floors[i];
-            (address collection, uint256 tokenId, uint256 floorPerUnit) =
-                (floor.collection, floor.tokenId, floor.floorPerUnit);
-            mapping(uint256 => uint256) storage collectionFloors = tokenListingFloor[collection];
-            if (collectionFloors[tokenId] != floorPerUnit) {
-                collectionFloors[tokenId] = floorPerUnit;
-                changed = true;
-                emit TokenListingFloorUpdated(collection, tokenId, floorPerUnit);
-            }
-        }
-        if (changed) _retireOrders();
-    }
-
     /// @notice Reports whether the vault supports a currency. Orders also need a matching policy.
     function paymentTokenAllowed(address token) external view returns (bool allowed) {
         return token == NATIVE_TOKEN || token == wNative || token == usdc;
@@ -506,9 +480,9 @@ contract Seavault is Ownable2Step, IERC1271 {
         factory.syncVaultOwnership(owner(), previousPendingOwner);
     }
 
-    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, token floors, conduit
-    ///      approvals and outstanding orders carry over, so an owner who does not trust the previous
-    ///      one has to replace them before funding the vault.
+    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, conduit approvals and
+    ///      outstanding orders carry over, so an owner who does not trust the previous one has to
+    ///      replace them before funding the vault.
     function acceptOwnership() public override {
         address previousOwner = owner();
         address previousPendingOwner = pendingOwner();
@@ -669,13 +643,15 @@ contract Seavault is Ownable2Step, IERC1271 {
             }
 
             CollectionWitness memory policy = _collectionPolicy(witnesses, item.token);
-            uint256 floorPerUnit = tokenListingFloor[item.token][item.identifierOrCriteria];
-            // A native floor cannot be held against USDC proceeds, and the collection's USDC floor
-            // would undercut it.
-            if (paysUsdc && floorPerUnit != 0) {
-                revert TokenNotListableInUsdc(item.token, item.identifierOrCriteria);
+            uint256 floorPerUnit = policy.floor;
+            // A token with a floor of its own answers to that floor alone, zero included.
+            TokenFloor[] memory tokenFloors = policy.tokenFloors;
+            for (uint256 j; j < tokenFloors.length; ++j) {
+                if (tokenFloors[j].tokenId == item.identifierOrCriteria) {
+                    floorPerUnit = tokenFloors[j].floorPerUnit;
+                    break;
+                }
             }
-            if (floorPerUnit == 0) floorPerUnit = policy.floor;
             if (floorPerUnit == 0) revert CollectionNotListable(item.token);
 
             // Selling below the ceiling would let the keeper buy and sell back at a loss repeatedly.
@@ -745,11 +721,20 @@ contract Seavault is Ownable2Step, IERC1271 {
         address previous;
         for (uint256 i; i < witnesses.length; ++i) {
             CollectionWitness memory witness = witnesses[i];
-            if (witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH) {
+            if (
+                witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH
+                    || witness.tokenFloors.length > MAX_TOKEN_FLOORS
+            ) {
                 revert InvalidCollectionWitness();
             }
             bytes32 inner = keccak256(
-                abi.encode(witness.collection, witness.floor, witness.ceiling, witness.salt)
+                abi.encode(
+                    witness.collection,
+                    witness.floor,
+                    witness.ceiling,
+                    witness.salt,
+                    witness.tokenFloors
+                )
             );
             // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
             bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));

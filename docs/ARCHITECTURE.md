@@ -20,8 +20,9 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   the keeper's ECDSA signature, and the collection witnesses. The vault re-derives the digest
   from the supplied components and checks it matches the one Seaport is about to execute.
 - The vault verifies the witnesses against the owner's active `policyRoot` and applies the proven
-  collection **listing floors** and **offer ceilings** to the order items. Native per-token floor
-  overrides, the sale fee cap and the maximum order duration are read from storage.
+  collection **listing floors** and **offer ceilings** to the order items. A collection's row also
+  commits to the tokens with a listing floor of their own, so a witness cannot leave one out. The
+  sale fee cap and the maximum order duration are read from storage.
 - The fixed payment currencies are the native asset and the factory's `wNative` and `usdc`.
   The native asset and its wrapper use the same price units. A USDC order uses USDC for
   every payment item covered by the vault's policy, including fees and direct-buy tips.
@@ -32,12 +33,12 @@ ownership changes. Every vault is a separate contract with its own assets, owner
 - **Seaport stops asking the vault once an order is validated on-chain or partially filled.** Anyone
   can validate a posted order with its signature, and collection offers with a quantity fill
   partially as a matter of course. Every setter that can tighten policy therefore bumps the vault's
-  Seaport counter in the same transaction: `setPolicyRoot` with a different root,
-  `setTokenListingFloors` with a different floor, and `setMaxFeeBps` or `setMaxOrderDuration` with a
+  Seaport counter in the same transaction: `setPolicyRoot` with a different root, which is how
+  every collection and token bound changes, and `setMaxFeeBps` or `setMaxOrderDuration` with a
   lower value. That revokes outstanding orders even if Seaport has validated or partially filled
   them, and the keeper reposts under the new counter. Raising the fee cap or the duration leaves
-  orders live. `setTokenListingFloors` takes a batch and bumps the counter once for all of it, so
-  send the token floors that change together in one call.
+  orders live. One root replacement carries any number of collection and token changes, so make
+  the changes that belong together in one snapshot.
   Their reach is bounded as well: an order may neither span nor start more than `maxOrderDuration`
   ahead of the moment the vault vouches for it, so none of them outlives twice the value in force
   at that moment.
@@ -67,13 +68,13 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   owner. The only operator ever approved is Seaport's conduit.
 - **Ownership moves in two steps**: `transferOwnership`, then `acceptOwnership` from the new wallet,
   and the vault's assets move with it. Acceptance clears the automatic-withdrawal opt-in and nothing
-  else: the keeper, policy root, token floors, conduit approvals, allowances and every outstanding
-  order carry over, so a vault moved between your own wallets keeps trading. When it changes hands,
-  the previous owner's keeper can still trade at the previous owner's bounds until the new owner
+  else: the keeper, policy root, conduit approvals, allowances and every outstanding order carry
+  over, so a vault moved between your own wallets keeps trading. When it changes hands, the
+  previous owner's keeper can still trade at the previous owner's bounds until the new owner
   replaces them. Take the vault over empty, or accept and reconfigure in one transaction from a
   contract wallet: call `setKeeper` for your own key, which also revokes every order the old keeper
-  signed, activate your own policy root, reset the token floors reported by
-  `TokenListingFloorUpdated`, and review the conduit approvals and allowances before funding it.
+  signed, activate your own policy root, which replaces every collection and token bound, and
+  review the conduit approvals and allowances before funding it.
   `vaultOf(creator, salt)` remains a creation lookup, and the vault's address stays tied to that
   creator: on a chain where the vault does not exist yet, only the creator can create it, and they
   own it there whoever owns it elsewhere. Check a vault's code and `owner()` on each chain before
@@ -101,30 +102,48 @@ highest.
 The vault stores one active root for collection price rules. Keep the matching snapshot off-chain so
 the owner and their keepers can rebuild proofs independently. Use the following canonical encoding.
 
-1. Record up to 1,024 rows of `(collection, floor, ceiling, salt)`. Assign each row to the native
-   denomination or to USDC. Use a nonzero collection address, at most one row per collection
-   and denomination, and decimal uint256 strings for amounts in that currency's smallest units.
-   Generate an independent, cryptographically random nonzero `bytes32` salt when adding a row or
-   changing its amounts. Sort native rows first, then USDC rows, each by numeric collection address.
-2. For each row, compute `inner = keccak256(abi.encode(collection, floor, ceiling, salt))`
-   using the Solidity types `(address, uint256, uint256, bytes32)`. The native leaf is
+1. Record up to 1,024 rows of `(collection, floor, ceiling, salt, tokenFloors)`. Assign each row
+   to the native denomination or to USDC. Use a nonzero collection address, at most one row per
+   collection and denomination, and decimal uint256 strings for amounts in that currency's
+   smallest units. Generate an independent, cryptographically random nonzero `bytes32` salt when
+   adding a row or changing anything in it. Sort native rows first, then USDC rows, each by numeric
+   collection address.
+2. In `tokenFloors`, record up to 64 `(tokenId, floorPerUnit)` entries for the tokens of that
+   collection with a listing floor of their own in that row's currency. List each token once, in
+   ascending `tokenId` order. Leave the list empty when no token needs one.
+3. For each row, compute
+   `inner = keccak256(abi.encode(collection, floor, ceiling, salt, tokenFloors))` using the
+   Solidity types `(address, uint256, uint256, bytes32, (uint256, uint256)[])`. The native leaf is
    `keccak256(bytes.concat(inner))`. The USDC leaf is `keccak256(bytes.concat(inner, hex"01"))`.
-3. Pair adjacent hashes at each level and hash the two hashes in ascending byte order. Promote an
+4. Pair adjacent hashes at each level and hash the two hashes in ascending byte order. Promote an
    unpaired last hash unchanged. Repeat to obtain the root. The empty snapshot has root zero.
-4. Keep the snapshot before calling `setPolicyRoot(expectedRoot, newRoot)`. The contract requires
+5. Keep the snapshot before calling `setPolicyRoot(expectedRoot, newRoot)`. The contract requires
    `expectedRoot` to match the active root. A different root retires live orders, so the keeper
    uses the new proofs and Seaport counter when reposting. A zero root disables listings, bids and buys.
 
-A witness contains the collection, amounts, salt and up to ten sibling hashes from leaf to root.
-Send one witness in the order's denomination per distinct NFT collection, in ascending address
-order. Use the NFT offers when listing or buying, and the NFT consideration when bidding.
-For native orders, a collection with token floors only needs an explicit native row with a zero
-default floor and its configured ceiling, even when that ceiling is zero. The vault applies a
-nonzero token override before raising the resulting floor to the proven ceiling. USDC listings
-use their collection's USDC floor and ceiling. The vault refuses them for a token with an override,
-whose native floor does not price USDC proceeds: clear the override to list that token for USDC.
-The salts protect unrevealed collection rows against guessing from a root or sibling hash.
-Token-level overrides and global vault limits are readable on-chain.
+A witness contains the collection, amounts, salt, the row's whole `tokenFloors` list and up to ten
+sibling hashes from leaf to root. Send one witness in the order's denomination per distinct NFT
+collection, in ascending address order. Use the NFT offers when listing or buying, and the NFT
+consideration when bidding. Bids and buys ignore token floors but still send the list, which the
+leaf cannot be recomputed without.
+
+A token with an entry answers to that entry in place of the row's floor, whether it is higher or
+lower, and the vault then raises it to the proven ceiling like any other floor. A zero entry
+withholds the token from listings in that currency, the way a zero row floor withholds the
+collection, so a row with a zero floor and a few entries lists only those tokens. The vault uses
+the first entry it finds for a token.
+
+Each row prices its own currency. A token floor in the native row says nothing about USDC: a token
+that is missing from the collection's USDC row sells there at that row's floor. Give a token that
+has its own floor an entry in every row of its collection, with its floor in that currency or zero
+to keep it out of that currency.
+
+The list travels with every order of the collection, including bids and buys, and each entry adds
+64 bytes to the signature blob. Keep it to the tokens that need it.
+
+The salts protect unrevealed collection rows against guessing from a root or sibling hash. A proof
+that lands on-chain discloses its row, token floors included. Global vault limits are readable
+on-chain.
 
 ### On-chain proof disclosure
 

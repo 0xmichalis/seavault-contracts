@@ -164,7 +164,7 @@ contract SeavaultSeaportEdgesForkTest is BaseFork {
         factory = new SeavaultFactory(address(SEAPORT), OPENSEA_CONDUIT, factoryOwner, WETH, USDC);
         vm.prank(owner);
         vault = factory.createVault(keccak256("edges"), keeper);
-        policy = PolicyFixture.Rule(address(nft), PRICE, PRICE);
+        PolicyFixture.assign(policy, address(nft), PRICE, PRICE);
 
         vm.startPrank(owner);
         vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(policy));

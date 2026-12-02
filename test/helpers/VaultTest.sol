@@ -57,8 +57,8 @@ abstract contract VaultTest is Test {
         implementation =
             new Seavault(address(seaport), conduit, address(subscriptions), address(weth), usdc);
         vault = newVault(owner, keeper, keccak256("primary"));
-        nftPolicy = PolicyFixture.Rule(address(nft), FLOOR, CEILING);
-        editionPolicy = PolicyFixture.Rule(address(edition), FLOOR, CEILING);
+        PolicyFixture.assign(nftPolicy, address(nft), FLOOR, CEILING);
+        PolicyFixture.assign(editionPolicy, address(edition), FLOOR, CEILING);
 
         vm.startPrank(owner);
         vault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
@@ -85,6 +85,14 @@ abstract contract VaultTest is Test {
     function setNftPolicy(uint256 floor, uint256 ceiling) internal {
         nftPolicy.floor = floor;
         nftPolicy.ceiling = ceiling;
+        bytes32 previous = vault.policyRoot();
+        vm.prank(owner);
+        vault.setPolicyRoot(previous, collectionPolicyRoot());
+    }
+
+    /// @dev Gives an NFT a floor of its own in the native row and activates the new root.
+    function setNftTokenFloor(uint256 tokenId, uint256 floorPerUnit) internal {
+        PolicyFixture.setTokenFloor(nftPolicy, tokenId, floorPerUnit);
         bytes32 previous = vault.policyRoot();
         vm.prank(owner);
         vault.setPolicyRoot(previous, collectionPolicyRoot());

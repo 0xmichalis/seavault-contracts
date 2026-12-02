@@ -51,7 +51,7 @@ contract SeavaultFulfillForkTest is BaseFork {
         vault = factory.createVault(keccak256("fulfill"), keeper);
         assertTrue(vault.paymentTokenAllowed(WETH));
         assertEq(IERC20(WETH).allowance(address(vault), OPENSEA_CONDUIT), 0);
-        policy = PolicyFixture.Rule(address(nft), PRICE, PRICE);
+        PolicyFixture.assign(policy, address(nft), PRICE, PRICE);
 
         vm.startPrank(owner);
         vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(policy));
@@ -177,13 +177,12 @@ contract SeavaultFulfillForkTest is BaseFork {
         assertEq(IERC20(WETH).balanceOf(owner), ownerWethBalance + PRICE);
     }
 
-    /// @dev The collection's USDC floor says nothing about a token the owner priced on its own in
-    ///      the native currency, so that token only sells natively.
-    function test_seaportRejectsUsdcListingOfTokenWithNativeFloor() public {
-        Seavault.CollectionWitness[] memory witnesses = _activateUsdcPolicy();
+    /// @dev The USDC row prices its own tokens, and Seaport hands the vault the whole row: a token
+    ///      with a USDC floor of its own does not sell at the collection's.
+    function test_seaportRejectsUsdcListingBelowTokenFloor() public {
+        Seavault.CollectionWitness[] memory witnesses =
+            _activateUsdcPolicy(PolicyFixture.tokenFloor(TOKEN_ID, 100 * USDC_PRICE));
         nft.mint(address(vault), TOKEN_ID);
-        vm.prank(owner);
-        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 100 * PRICE));
         OrderComponents memory components = _listing(USDC_PRICE);
         components.consideration[0].itemType = ItemType.ERC20;
         components.consideration[0].token = USDC;
@@ -193,7 +192,7 @@ contract SeavaultFulfillForkTest is BaseFork {
         vm.startPrank(taker);
         IERC20(USDC).approve(address(SEAPORT), USDC_PRICE);
         vm.expectRevert(
-            abi.encodeWithSelector(Seavault.TokenNotListableInUsdc.selector, address(nft), TOKEN_ID)
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * USDC_PRICE, USDC_PRICE)
         );
         SEAPORT.fulfillOrder(order, bytes32(0));
         vm.stopPrank();
@@ -302,15 +301,17 @@ contract SeavaultFulfillForkTest is BaseFork {
         vm.prank(taker);
         SEAPORT.validate(orders);
 
+        bytes32 previous = vault.policyRoot();
+        PolicyFixture.setTokenFloor(policy, TOKEN_ID, 100 * PRICE);
         vm.prank(owner);
-        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 100 * PRICE));
+        vault.setPolicyRoot(previous, PolicyFixture.leaf(policy));
         nft.mint(address(vault), TOKEN_ID);
 
         vm.expectRevert(Seavault.DigestMismatch.selector);
         vm.prank(taker);
         SEAPORT.fulfillOrder{value: PRICE}(orders[0], bytes32(0));
 
-        // Signed again under the new counter, the same price is held to the override.
+        // Signed again under the new counter and root, the same price is held to the token floor.
         Order memory relisted = _signed(_listing(PRICE));
         vm.expectRevert(
             abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * PRICE, PRICE)
@@ -534,8 +535,16 @@ contract SeavaultFulfillForkTest is BaseFork {
     }
 
     function _activateUsdcPolicy() private returns (Seavault.CollectionWitness[] memory) {
+        return _activateUsdcPolicy(new Seavault.TokenFloor[](0));
+    }
+
+    function _activateUsdcPolicy(Seavault.TokenFloor[] memory usdcTokenFloors)
+        private
+        returns (Seavault.CollectionWitness[] memory)
+    {
         PolicyFixture.Rule memory usdcRule =
-            PolicyFixture.Rule(address(nft), USDC_PRICE, USDC_PRICE);
+            PolicyFixture.bounds(address(nft), USDC_PRICE, USDC_PRICE);
+        usdcRule.tokenFloors = usdcTokenFloors;
         bytes32 nativeLeaf = PolicyFixture.leaf(policy);
         bytes32 usdcLeaf = PolicyFixture.usdcLeaf(usdcRule);
         vm.prank(owner);

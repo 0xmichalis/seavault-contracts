@@ -358,7 +358,7 @@ contract SeavaultFactoryForkTest is BaseFork {
         vm.prank(alice);
         Seavault vault = factory.createVault(SALT, aliceKeeper);
 
-        bytes32 root = PolicyFixture.leaf(PolicyFixture.Rule(address(0xc0113c), 1 ether, 0));
+        bytes32 root = PolicyFixture.leaf(PolicyFixture.bounds(address(0xc0113c), 1 ether, 0));
         vm.prank(alice);
         vault.setPolicyRoot(bytes32(0), root);
         assertEq(vault.policyRoot(), root);

@@ -47,9 +47,9 @@ prices or compromise of the external settlement contracts. Campaign settings liv
 - [Architecture](docs/ARCHITECTURE.md): contracts, security model, deposits, discovery and signatures.
 - [Deployment](docs/DEPLOYMENT.md): prediction, deployment and account configuration.
 
-Keeper limits bound what a compromised key can trade. Replacing the collection policy root,
-changing a token floor, or lowering the fee cap or the maximum order duration also retires
-outstanding orders through Seaport's counter, validated and partially filled ones included.
+Keeper limits bound what a compromised key can trade. Replacing the collection policy root, which
+holds every collection and token bound, or lowering the fee cap or the maximum order duration also
+retires outstanding orders through Seaport's counter, validated and partially filled ones included.
 The keeper enforces free-tier listing and offer quotas and reserves managed direct buys for active
 subscribers. The factory owner can suspend managed keeper service for individual vaults.
 See the architecture document for the full security model.
