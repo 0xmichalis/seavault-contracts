@@ -309,7 +309,7 @@ See the [fork test](../test/SeavaultYieldOffers.fork.t.sol) for the calldata con
 together if the price exceeds the owner's rate cap, the swap spends more than the remaining
 allowance or the NFT transfer fails. Seaport transfers the NFT to the vault and consumes the
 vault's temporary WETH allowance before `ratifyOrder` confirms the fill. Yield offers settle one
-at a time per vault.
+at a time per vault: a batch that names two fills the first and leaves the second open.
 
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
 marketplace requires that marketplace's integration. Using this feature requires a vault created
