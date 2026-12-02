@@ -20,7 +20,7 @@ contract DeploySeavaultFactoryForkTest is BaseFork {
         forkBase();
         deployScript = new DeploySeavaultFactory();
         createX = deployScript.CREATE_X();
-        seed = "seavault-factory-v3";
+        seed = "seavault-factory-v4";
     }
 
     function test_deploysAtPredictedAddress() public {

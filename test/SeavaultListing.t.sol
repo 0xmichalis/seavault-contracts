@@ -123,8 +123,7 @@ contract SeavaultListingTest is VaultTest {
     }
 
     function test_perTokenFloorOverridesCollectionFloor() public {
-        vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR * 10);
+        setNftTokenFloor(TOKEN_ID, FLOOR * 10);
 
         assertEq(validate(listing(FLOOR * 10)), MAGIC_VALUE);
         OrderComponents memory otherToken = listing(FLOOR);
@@ -140,8 +139,7 @@ contract SeavaultListingTest is VaultTest {
     /// @dev A per-token floor makes one token listable in an otherwise unlistable collection.
     function test_perTokenFloorWithoutCollectionFloor() public {
         setNftPolicy(0, CEILING);
-        vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR);
+        setNftTokenFloor(TOKEN_ID, FLOOR);
 
         assertEq(validate(listing(FLOOR)), MAGIC_VALUE);
 
@@ -150,6 +148,50 @@ contract SeavaultListingTest is VaultTest {
         expectRevertOn(
             abi.encodeWithSelector(Seavault.CollectionNotListable.selector, address(nft)),
             otherToken
+        );
+    }
+
+    /// @dev A zero token floor withholds one token from a collection that otherwise lists, the way
+    ///      a zero collection floor withholds the collection.
+    function test_zeroTokenFloorKeepsTokenUnlisted() public {
+        setNftTokenFloor(TOKEN_ID, 0);
+
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.CollectionNotListable.selector, address(nft)),
+            listing(FLOOR * 100)
+        );
+        OrderComponents memory otherToken = listing(FLOOR);
+        otherToken.offer[0].identifierOrCriteria = TOKEN_ID + 1;
+        assertEq(validate(otherToken), MAGIC_VALUE);
+    }
+
+    /// @dev A token floor replaces the collection floor in both directions.
+    function test_perTokenFloorBelowCollectionFloor() public {
+        setNftPolicy(FLOOR * 4, CEILING);
+        setNftTokenFloor(TOKEN_ID, FLOOR);
+
+        assertEq(validate(listing(FLOOR)), MAGIC_VALUE);
+        OrderComponents memory otherToken = listing(FLOOR);
+        otherToken.offer[0].identifierOrCriteria = TOKEN_ID + 1;
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 4, FLOOR), otherToken
+        );
+    }
+
+    /// @dev Each token in a bundle is held to its own floor, and the rest to the collection's.
+    function test_bundleSumsTokenAndCollectionFloors() public {
+        setNftTokenFloor(TOKEN_ID, FLOOR * 10);
+        OrderComponents memory bundle = listing(FLOOR * 11);
+        OfferItem memory first = bundle.offer[0];
+        bundle.offer = new OfferItem[](2);
+        bundle.offer[0] = first;
+        bundle.offer[1] = OfferItem(ItemType.ERC721, address(nft), TOKEN_ID + 1, 1, 1);
+
+        assertEq(validate(bundle), MAGIC_VALUE);
+        bundle.consideration[0] = payment(address(0), FLOOR * 11 - 1, address(vault));
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 11, FLOOR * 11 - 1),
+            bundle
         );
     }
 
@@ -168,8 +210,7 @@ contract SeavaultListingTest is VaultTest {
     /// @dev Per-token floors are raised the same way, so none can undercut the ceiling.
     function test_ceilingRaisesEveryFloorBelowIt() public {
         setNftPolicy(FLOOR, FLOOR * 2);
-        vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR / 2);
+        setNftTokenFloor(TOKEN_ID, FLOOR / 2);
 
         expectRevertOn(
             abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 2, FLOOR),

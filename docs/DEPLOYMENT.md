@@ -13,7 +13,9 @@ Both salts are `bytes20(sender) ++ 0x00 ++ bytes11(digest)`, which asks CreateX 
 chain-independent deploy: only that sender can use the salt (nobody can squat an address on a chain
 you have not deployed to yet), and `block.chainid` is kept out of it. For the factory the sender is
 the deployer key and the digest comes from the salt seed; for a vault the sender is the factory and
-the digest covers `(owner, salt)`.
+the digest covers `(owner, salt)`, where the owner is the wallet creating the vault. Transferring a
+vault moves that chain's instance only. Its address on every other chain stays reserved for the
+creator, who can still create and own a vault there.
 
 Because vault addresses derive from the factory's address, **deploy the factory with the same key and
 salt seed on every chain** — the script aborts if the broadcaster does not match the salt.
@@ -21,11 +23,11 @@ salt seed on every chain** — the script aborts if the broadcaster does not mat
 ```sh
 # 1. Predict the factory address; no key needed, and any chain gives the same answer
 forge script script/DeploySeavaultFactory.s.sol --sig "predict(address,string)" \
-  0xDEPLOYER seavault-factory-v3 --rpc-url base
+  0xDEPLOYER seavault-factory-v4 --rpc-url base
 
 # 2. Deploy the factory, per chain. FACTORY_OWNER (default: the deployer) becomes the fee
 #    admin and initial fee recipient
-FACTORY_SALT_SEED=seavault-factory-v3 \
+FACTORY_SALT_SEED=seavault-factory-v4 \
   W_NATIVE=0x4200000000000000000000000000000000000006 \
   USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
   forge script script/DeploySeavaultFactory.s.sol --rpc-url base --account deployer \
@@ -47,8 +49,10 @@ the chain's canonical wrapped native token. Set `USDC` to the chain's
 where one exists. On a chain without Circle-issued USDC, leave `USDC` unset so it defaults to
 zero.
 
-Set `FACTORY_SALT_SEED` explicitly for deployment. Use `seavault-factory-v3` for the clone factory.
-The script rejects the reserved `seavault-factory-v1` seed.
+Set `FACTORY_SALT_SEED` explicitly for deployment. Use `seavault-factory-v4` for the current build.
+The script rejects the reserved `seavault-factory-v1` and `seavault-factory-v3` seeds: each already
+holds a factory with earlier vault code on Ethereum, and reusing one on another chain would put
+different logic behind the same address.
 A new factory seed yields a fresh factory and a fresh set of vault addresses, which is how you
 roll out a new vault version. A new vault salt can create a replacement after the owner
 transfers their current vault away.
@@ -82,7 +86,7 @@ After the deployment confirms, generate its public record with the same contract
 `FACTORY_SALT_SEED` used to deploy:
 
 ```sh
-FACTORY_SALT_SEED=seavault-factory-v3 \
+FACTORY_SALT_SEED=seavault-factory-v4 \
   forge script --root . script/DeploySeavaultFactory.s.sol --sig "record()" --rpc-url base
 ```
 
@@ -114,9 +118,13 @@ The vault owner sets the parameters below.
 1. Build and save the [collection policy snapshot](ARCHITECTURE.md#collection-policy-snapshots)
    with the listing floors and bid or buy ceilings. Activate its root with
    `setPolicyRoot(expectedRoot, newRoot)`. Use the root of zero as `expectedRoot` for a new vault.
-2. Call `setTokenListingFloor` where a token needs its own native-denominated bound. Include a native
-   row for the collection even if it has a zero default floor and ceiling. A positive floor,
-   including an override, is raised to at least the ceiling when the vault validates listings.
+2. Give the tokens that need their own listing floor an entry in their collection's row of the
+   snapshot. Add the entry to every row of that collection, native and USDC: its floor in that
+   currency, or zero to keep the token out of that currency. A token missing from a row sells at
+   that row's floor. A positive floor, including a token's own, is raised to at least the ceiling
+   when the vault validates listings. Token floors change with the root, which bumps the Seaport
+   counter and retires outstanding orders, so settle them before the keeper starts posting and
+   change the ones that belong together in one snapshot.
 3. Call `setConduitApprovalForAll(collection, true)` for every collection the vault sells from.
 4. Call `setConduitAllowance` with a finite amount for each of wrapped native and USDC the vault
    will bid or buy in. The allowance caps spending in the approved token. The keeper can wrap
@@ -125,9 +133,9 @@ The vault owner sets the parameters below.
    native asset. Each buy draws the allowance down, so top it up as needed.
 6. Adjust `setMaxOrderDuration` (default 30 days) and `setMaxFeeBps` (default 1000 = 10%) if the
    defaults do not fit the marketplace's fee structure. The duration caps both how long an order
-   may run and how far ahead it may start, so an order Seaport has validated never carries old
-   policy for more than twice the duration it was validated under; lowering it later does not
-   shorten those orders. The keeper should read `maxFeeBps` before posting: a listing whose
+   may run and how far ahead it may start, so no order outlives twice the duration the vault
+   vouched for it under. Lowering either setting bumps the Seaport counter and retires outstanding
+   orders. The keeper should read `maxFeeBps` before posting: a listing whose
    marketplace fee plus creator earnings exceed it fails validation.
 7. Move the NFTs and the funds for bids and buys into the vault, then point the keeper at it and
    watch it in dry-run mode before letting it post orders. Give the keeper the snapshot whose root

@@ -24,7 +24,9 @@ import {SeavaultClone} from "./libraries/SeavaultClone.sol";
 ///
 ///      The CreateX salt embeds this factory's address with redeploy protection off, which asks
 ///      CreateX for a permissioned, chain-independent deploy: no other caller can occupy a vault
-///      address before its owner claims it, on this chain or any other.
+///      address before its creator claims it, on this chain or any other. The address stays tied
+///      to the creator: transferring a vault moves one chain's instance, and on a chain where the
+///      vault does not exist yet only the creator can create it, as its owner.
 ///
 ///      The factory doubles as the managed keeper's subscription registry. Vaults are
 ///      created with a trial period; after that, someone has to buy periods for full keeper access.
@@ -165,6 +167,7 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     }
 
     /// @notice Address a vault will occupy on every chain, before it is created.
+    /// @param owner The wallet that creates the vault. Later ownership transfers do not move it.
     function predictVault(address owner, bytes32 salt) public view returns (address) {
         return
             CREATE_X.computeCreate3Address(

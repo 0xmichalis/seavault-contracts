@@ -43,7 +43,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
         vm.chainId(31_337);
         vm.roll(100);
         recorder = new DeploymentRecorder();
-        seed = "seavault-factory-v3";
+        seed = "seavault-factory-v4";
         address seaport = address(new MockSeaport());
         factory =
             new SeavaultFactory(seaport, recorder.OPENSEA_CONDUIT(), initialOwner, wNative, usdc);
@@ -104,22 +104,22 @@ contract DeploySeavaultFactoryRecordTest is Test {
         );
     }
 
-    function test_runRejectsEmptySaltSeed() public {
+    /// @dev One test owns `FACTORY_SALT_SEED`: the variable is process-wide and the tests of a suite
+    ///      run in parallel, so separate tests would overwrite each other's seed.
+    function test_runAndRecordRejectUnusableSaltSeeds() public {
         vm.setEnv("FACTORY_SALT_SEED", "");
         vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
         recorder.run();
-    }
+        vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
+        recorder.record("no-broadcast.json");
 
-    function test_runRejectsLegacySaltSeed() public {
+        // Each of these seeds already holds a factory with earlier vault code on Ethereum.
         vm.setEnv("FACTORY_SALT_SEED", "seavault-factory-v1");
         vm.expectRevert(DeploySeavaultFactory.LegacyFactorySaltSeed.selector);
         recorder.run();
-    }
-
-    function test_recordRejectsEmptySaltSeedBeforeReadingBroadcast() public {
-        vm.setEnv("FACTORY_SALT_SEED", "");
-        vm.expectRevert(DeploySeavaultFactory.MissingFactorySaltSeed.selector);
-        recorder.record("no-broadcast.json");
+        vm.setEnv("FACTORY_SALT_SEED", "seavault-factory-v3");
+        vm.expectRevert(DeploySeavaultFactory.LegacyFactorySaltSeed.selector);
+        recorder.run();
     }
 
     function test_recordsConfirmedDeploymentAndCodeHashes() public {

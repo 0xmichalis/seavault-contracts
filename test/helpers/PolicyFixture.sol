@@ -13,6 +13,50 @@ library PolicyFixture {
         address collection;
         uint256 floor;
         uint256 ceiling;
+        Seavault.TokenFloor[] tokenFloors;
+    }
+
+    /// @dev A rule with collection bounds and no token floors.
+    function bounds(address collection, uint256 floor, uint256 ceiling)
+        internal
+        pure
+        returns (Rule memory made)
+    {
+        made.collection = collection;
+        made.floor = floor;
+        made.ceiling = ceiling;
+    }
+
+    /// @dev Stored rules are filled field by field: the compiler cannot copy token floors from
+    ///      memory to storage.
+    function assign(Rule storage stored, address collection, uint256 floor, uint256 ceiling)
+        internal
+    {
+        stored.collection = collection;
+        stored.floor = floor;
+        stored.ceiling = ceiling;
+    }
+
+    /// @dev Replaces the token's entry, or appends one.
+    function setTokenFloor(Rule storage stored, uint256 tokenId, uint256 floorPerUnit) internal {
+        Seavault.TokenFloor[] storage tokenFloors = stored.tokenFloors;
+        for (uint256 i; i < tokenFloors.length; ++i) {
+            if (tokenFloors[i].tokenId == tokenId) {
+                tokenFloors[i].floorPerUnit = floorPerUnit;
+                return;
+            }
+        }
+        tokenFloors.push(Seavault.TokenFloor(tokenId, floorPerUnit));
+    }
+
+    /// @dev The one-entry list for a memory rule.
+    function tokenFloor(uint256 tokenId, uint256 floorPerUnit)
+        internal
+        pure
+        returns (Seavault.TokenFloor[] memory tokenFloors)
+    {
+        tokenFloors = new Seavault.TokenFloor[](1);
+        tokenFloors[0] = Seavault.TokenFloor(tokenId, floorPerUnit);
     }
 
     /// @dev Deterministic for test vectors. A real keeper generates unpredictable salts.
@@ -29,7 +73,9 @@ library PolicyFixture {
     }
 
     function _leafPreimage(Rule memory rule) private pure returns (bytes32) {
-        return keccak256(abi.encode(rule.collection, rule.floor, rule.ceiling, _salt(rule)));
+        return keccak256(
+            abi.encode(rule.collection, rule.floor, rule.ceiling, _salt(rule), rule.tokenFloors)
+        );
     }
 
     function root(Rule memory first, Rule memory second) internal pure returns (bytes32) {
@@ -114,7 +160,7 @@ library PolicyFixture {
         bytes32[] memory siblings = new bytes32[](other.collection == address(0) ? 0 : 1);
         if (siblings.length != 0) siblings[0] = leaf(other);
         return Seavault.CollectionWitness(
-            rule.collection, rule.floor, rule.ceiling, _salt(rule), siblings
+            rule.collection, rule.floor, rule.ceiling, _salt(rule), rule.tokenFloors, siblings
         );
     }
 }

@@ -125,6 +125,73 @@ contract SeavaultPolicyTest is VaultTest {
         );
     }
 
+    /// @dev A token floor is priced in its row's currency, so the USDC row carries its own.
+    function test_usdcTokenFloorBindsUsdcListings() public {
+        (, Seavault.CollectionWitness[] memory witnesses) =
+            _activateBothCurrencies(PolicyFixture.tokenFloor(TOKEN_ID, 10 * USDC_CEILING));
+
+        _expectValidationRejection(
+            abi.encodeWithSelector(
+                Seavault.PriceBelowFloor.selector, 10 * USDC_CEILING, USDC_CEILING
+            ),
+            _usdcListing(TOKEN_ID),
+            witnesses
+        );
+        OrderComponents memory sale = _usdcListing(TOKEN_ID);
+        sale.consideration[0] = payment(usdc, 10 * USDC_CEILING, address(vault));
+        _assertValid(sale, witnesses);
+        _assertValid(_usdcListing(TOKEN_ID + 1), witnesses);
+    }
+
+    /// @dev A token priced on its own in the native row needs an entry in the USDC row as well. Zero
+    ///      keeps it out of USDC listings, where the collection's USDC floor would undercut it.
+    function test_zeroUsdcTokenFloorKeepsTokenOutOfUsdcListings() public {
+        setNftTokenFloor(TOKEN_ID, 100 * FLOOR);
+        (
+            Seavault.CollectionWitness[] memory nativeWitnesses,
+            Seavault.CollectionWitness[] memory witnesses
+        ) = _activateBothCurrencies(PolicyFixture.tokenFloor(TOKEN_ID, 0));
+
+        _expectValidationRejection(
+            abi.encodeWithSelector(Seavault.CollectionNotListable.selector, address(nft)),
+            _usdcListing(TOKEN_ID),
+            witnesses
+        );
+        _assertValid(_usdcListing(TOKEN_ID + 1), witnesses);
+        _expectValidationRejection(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * FLOOR, FLOOR),
+            listing(FLOOR),
+            nativeWitnesses
+        );
+    }
+
+    /// @dev Each row prices its own currency: a native token floor says nothing about USDC, so a
+    ///      token missing from the USDC row sells there at the collection's USDC bounds.
+    function test_tokenFloorBindsOnlyInItsRowsCurrency() public {
+        setNftTokenFloor(TOKEN_ID, 100 * FLOOR);
+        (, Seavault.CollectionWitness[] memory witnesses) = _activateBothCurrencies();
+
+        _assertValid(_usdcListing(TOKEN_ID), witnesses);
+    }
+
+    function test_usdcBundleRejectsAnyTokenWithheldFromUsdc() public {
+        (, Seavault.CollectionWitness[] memory witnesses) =
+            _activateBothCurrencies(PolicyFixture.tokenFloor(TOKEN_ID + 1, 0));
+        _assertValid(_usdcListing(TOKEN_ID), witnesses);
+
+        OrderComponents memory bundle = _usdcListing(TOKEN_ID);
+        OfferItem memory first = bundle.offer[0];
+        bundle.offer = new OfferItem[](2);
+        bundle.offer[0] = first;
+        bundle.offer[1] = OfferItem(ItemType.ERC721, address(nft), TOKEN_ID + 1, 1, 1);
+        bundle.consideration[0] = payment(usdc, 2 * USDC_CEILING, address(vault));
+        _expectValidationRejection(
+            abi.encodeWithSelector(Seavault.CollectionNotListable.selector, address(nft)),
+            bundle,
+            witnesses
+        );
+    }
+
     function test_rejectsNativeAndWrappedFeesOnUsdcOrders() public {
         (, Seavault.CollectionWitness[] memory witnesses) = _activateBothCurrencies();
         OrderComponents memory sale = listing(USDC_CEILING);
@@ -162,10 +229,76 @@ contract SeavaultPolicyTest is VaultTest {
         _expectWitnessRejection(order, witnesses);
     }
 
-    function test_tokenFloorCannotBeUsedWithoutAProvenCeiling() public {
-        vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
-        _expectWitnessRejection(listing(1), new Seavault.CollectionWitness[](0));
+    /// @dev The leaf commits to the whole list of token floors, so the keeper can neither leave a
+    ///      token's floor out of the witness nor change it.
+    function test_rejectsWitnessWithAlteredTokenFloors() public {
+        setNftTokenFloor(TOKEN_ID, 10 * FLOOR);
+        setNftTokenFloor(TOKEN_ID + 1, 20 * FLOOR);
+        OrderComponents memory order = listing(FLOOR);
+        Seavault.CollectionWitness[] memory witnesses = policyWitnesses(order);
+
+        witnesses[0].tokenFloors = new Seavault.TokenFloor[](0);
+        _expectWitnessRejection(order, witnesses);
+
+        witnesses[0].tokenFloors = PolicyFixture.tokenFloor(TOKEN_ID + 1, 20 * FLOOR);
+        _expectWitnessRejection(order, witnesses);
+
+        Seavault.TokenFloor[] memory tokenFloors = new Seavault.TokenFloor[](2);
+        tokenFloors[0] = Seavault.TokenFloor(TOKEN_ID, FLOOR);
+        tokenFloors[1] = Seavault.TokenFloor(TOKEN_ID + 1, 20 * FLOOR);
+        witnesses[0].tokenFloors = tokenFloors;
+        _expectWitnessRejection(order, witnesses);
+
+        tokenFloors[0] = Seavault.TokenFloor(TOKEN_ID + 1, 20 * FLOOR);
+        tokenFloors[1] = Seavault.TokenFloor(TOKEN_ID, 10 * FLOOR);
+        _expectWitnessRejection(order, witnesses);
+
+        tokenFloors[0] = Seavault.TokenFloor(TOKEN_ID, 10 * FLOOR);
+        tokenFloors[1] = Seavault.TokenFloor(TOKEN_ID + 1, 20 * FLOOR);
+        _expectValidationRejection(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 10 * FLOOR, FLOOR),
+            order,
+            witnesses
+        );
+    }
+
+    /// @dev Bids and buys ignore token floors, but their row cannot be proven without them.
+    function test_bidProvesItsRowWithTheTokenFloors() public {
+        setNftTokenFloor(TOKEN_ID, 10 * FLOOR);
+        OrderComponents memory bid = offer(CEILING);
+        Seavault.CollectionWitness[] memory witnesses = policyWitnesses(bid);
+        _assertValid(bid, witnesses);
+
+        witnesses[0].tokenFloors = new Seavault.TokenFloor[](0);
+        _expectWitnessRejection(bid, witnesses);
+    }
+
+    /// @dev The owner's snapshot lists a token once. If it does not, the first entry binds.
+    function test_firstTokenFloorEntryWins() public {
+        nftPolicy.tokenFloors.push(Seavault.TokenFloor(TOKEN_ID, 10 * FLOOR));
+        nftPolicy.tokenFloors.push(Seavault.TokenFloor(TOKEN_ID, FLOOR));
+        setNftPolicy(FLOOR, CEILING);
+
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 10 * FLOOR, FLOOR),
+            listing(FLOOR)
+        );
+        assertEq(validate(listing(10 * FLOOR)), IERC1271.isValidSignature.selector);
+    }
+
+    /// @dev Every order of a collection carries its row's token floors, so their number is capped.
+    function test_rejectsMoreTokenFloorsThanTheCap() public {
+        for (uint256 i; i < 64; ++i) {
+            nftPolicy.tokenFloors.push(Seavault.TokenFloor(1000 + i, FLOOR));
+        }
+        setNftPolicy(FLOOR, CEILING);
+        assertEq(validate(listing(FLOOR)), IERC1271.isValidSignature.selector);
+
+        nftPolicy.tokenFloors.push(Seavault.TokenFloor(2000, FLOOR));
+        setNftPolicy(FLOOR, CEILING);
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.InvalidCollectionWitness.selector), listing(FLOOR)
+        );
     }
 
     function test_requiresSortedDistinctWitnesses() public {
@@ -199,21 +332,31 @@ contract SeavaultPolicyTest is VaultTest {
         _expectWitnessRejection(order, witnesses);
     }
 
-    /// @dev The third leaf in this three-collection snapshot advances one level without a sibling.
+    /// @dev Rows of `(collection, floor, ceiling, token floors)`, each salted with its collection:
+    ///      `(0x1111, 2 ether, 1 ether, [(1, 3 ether), (2, 0)])`, `(0x2222, 0, 4 ether, [])` and
+    ///      `(0x3333, 7 ether, 6 ether, [(42, 9 ether)])`. The third leaf advances one level without
+    ///      a sibling.
     function test_verifiesPortableSnapshotVector() public {
         bytes32 active = vault.policyRoot();
-        bytes32 root = 0xa02047e4def9df245b7ffe06d5954e65703a6c4bdd386173683f33d59e7bec0e;
+        bytes32 root = 0xaf0bf797c89de891306794d290e3bcfa62358fb665f9a04a13a68eec198b38be;
         vm.prank(owner);
         vault.setPolicyRoot(active, root);
 
-        OrderComponents memory order = listing(7 ether);
-        order.offer[0].token = address(0x3333);
-        Seavault.CollectionWitness[] memory witnesses =
-            PolicyFixture.single(PolicyFixture.Rule(address(0x3333), 7 ether, 6 ether));
+        PolicyFixture.Rule memory third = PolicyFixture.bounds(address(0x3333), 7 ether, 6 ether);
+        third.tokenFloors = PolicyFixture.tokenFloor(TOKEN_ID, 9 ether);
+        Seavault.CollectionWitness[] memory witnesses = PolicyFixture.single(third);
         witnesses[0].siblings = new bytes32[](1);
         witnesses[0].siblings[0] =
-        0xdc20909cad0460de9b796cf46f1f9679ae4ad79cf397cbbdd84a65da7964e78f;
+        0x93228f0ce47ee138ff73b3f3fb4ead67dfb93ae6acd2bf27e68c1e891f4fff70;
+
+        OrderComponents memory order = listing(9 ether);
+        order.offer[0].token = address(0x3333);
         _assertValid(order, witnesses);
+
+        OrderComponents memory otherToken = listing(7 ether);
+        otherToken.offer[0].token = address(0x3333);
+        otherToken.offer[0].identifierOrCriteria = TOKEN_ID + 1;
+        _assertValid(otherToken, witnesses);
     }
 
     function _activateWitness(Seavault.CollectionWitness memory witness) private {
@@ -233,8 +376,19 @@ contract SeavaultPolicyTest is VaultTest {
             Seavault.CollectionWitness[] memory usdcWitnesses
         )
     {
+        return _activateBothCurrencies(new Seavault.TokenFloor[](0));
+    }
+
+    function _activateBothCurrencies(Seavault.TokenFloor[] memory usdcTokenFloors)
+        private
+        returns (
+            Seavault.CollectionWitness[] memory nativeWitnesses,
+            Seavault.CollectionWitness[] memory usdcWitnesses
+        )
+    {
         PolicyFixture.Rule memory usdcRule =
-            PolicyFixture.Rule(address(nft), USDC_FLOOR, USDC_CEILING);
+            PolicyFixture.bounds(address(nft), USDC_FLOOR, USDC_CEILING);
+        usdcRule.tokenFloors = usdcTokenFloors;
         bytes32 nativeLeaf = PolicyFixture.leaf(nftPolicy);
         bytes32 usdcLeaf = PolicyFixture.usdcLeaf(usdcRule);
         bytes32 previous = vault.policyRoot();
@@ -244,6 +398,12 @@ contract SeavaultPolicyTest is VaultTest {
             PolicyFixture.withSibling(nftPolicy, usdcLeaf),
             PolicyFixture.withSibling(usdcRule, nativeLeaf)
         );
+    }
+
+    function _usdcListing(uint256 tokenId) private view returns (OrderComponents memory order) {
+        order = listing(USDC_CEILING);
+        order.offer[0].identifierOrCriteria = tokenId;
+        order.consideration[0] = payment(usdc, USDC_CEILING, address(vault));
     }
 
     function _assertValid(

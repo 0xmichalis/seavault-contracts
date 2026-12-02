@@ -51,7 +51,7 @@ contract SeavaultFulfillForkTest is BaseFork {
         vault = factory.createVault(keccak256("fulfill"), keeper);
         assertTrue(vault.paymentTokenAllowed(WETH));
         assertEq(IERC20(WETH).allowance(address(vault), OPENSEA_CONDUIT), 0);
-        policy = PolicyFixture.Rule(address(nft), PRICE, PRICE);
+        PolicyFixture.assign(policy, address(nft), PRICE, PRICE);
 
         vm.startPrank(owner);
         vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(policy));
@@ -177,6 +177,29 @@ contract SeavaultFulfillForkTest is BaseFork {
         assertEq(IERC20(WETH).balanceOf(owner), ownerWethBalance + PRICE);
     }
 
+    /// @dev The USDC row prices its own tokens, and Seaport hands the vault the whole row: a token
+    ///      with a USDC floor of its own does not sell at the collection's.
+    function test_seaportRejectsUsdcListingBelowTokenFloor() public {
+        Seavault.CollectionWitness[] memory witnesses =
+            _activateUsdcPolicy(PolicyFixture.tokenFloor(TOKEN_ID, 100 * USDC_PRICE));
+        nft.mint(address(vault), TOKEN_ID);
+        OrderComponents memory components = _listing(USDC_PRICE);
+        components.consideration[0].itemType = ItemType.ERC20;
+        components.consideration[0].token = USDC;
+        Order memory order = _signed(components, witnesses);
+        deal(USDC, taker, USDC_PRICE);
+
+        vm.startPrank(taker);
+        IERC20(USDC).approve(address(SEAPORT), USDC_PRICE);
+        vm.expectRevert(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * USDC_PRICE, USDC_PRICE)
+        );
+        SEAPORT.fulfillOrder(order, bytes32(0));
+        vm.stopPrank();
+
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
     /// @dev A dump listing is unfillable even though the keeper key signed it, and the vault's revert
     ///      reason surfaces through Seaport.
     function test_seaportRejectsListingBelowFloor() public {
@@ -267,6 +290,59 @@ contract SeavaultFulfillForkTest is BaseFork {
         vm.expectRevert(Seavault.DigestMismatch.selector);
         vm.prank(taker);
         SEAPORT.fulfillOrder{value: PRICE}(orders[0], bytes32(0));
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
+    /// @dev The keeper can have Seaport validate a listing for a token the vault does not hold yet,
+    ///      so a floor the owner sets ahead of the deposit has to retire that listing too.
+    function test_tokenFloorRevokesValidatedListing() public {
+        Order[] memory orders = new Order[](1);
+        orders[0] = _signed(_listing(PRICE));
+        vm.prank(taker);
+        SEAPORT.validate(orders);
+
+        bytes32 previous = vault.policyRoot();
+        PolicyFixture.setTokenFloor(policy, TOKEN_ID, 100 * PRICE);
+        vm.prank(owner);
+        vault.setPolicyRoot(previous, PolicyFixture.leaf(policy));
+        nft.mint(address(vault), TOKEN_ID);
+
+        vm.expectRevert(Seavault.DigestMismatch.selector);
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE}(orders[0], bytes32(0));
+
+        // Signed again under the new counter and root, the same price is held to the token floor.
+        Order memory relisted = _signed(_listing(PRICE));
+        vm.expectRevert(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * PRICE, PRICE)
+        );
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE}(relisted, bytes32(0));
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
+    /// @dev A validated listing paying the old fee share has to go when the owner lowers the cap.
+    function test_loweredFeeCapRevokesValidatedListing() public {
+        nft.mint(address(vault), TOKEN_ID);
+        uint256 fee = PRICE / 9;
+        OrderComponents memory components = _listing(PRICE);
+        ConsiderationItem memory proceeds = components.consideration[0];
+        components.consideration = new ConsiderationItem[](2);
+        components.consideration[0] = proceeds;
+        components.consideration[1] = ConsiderationItem(
+            ItemType.NATIVE, address(0), 0, fee, fee, payable(makeAddr("feeRecipient"))
+        );
+        Order[] memory orders = new Order[](1);
+        orders[0] = _signed(components);
+        vm.prank(taker);
+        SEAPORT.validate(orders);
+
+        vm.prank(owner);
+        vault.setMaxFeeBps(500);
+
+        vm.expectRevert(Seavault.DigestMismatch.selector);
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE + fee}(orders[0], bytes32(0));
         assertEq(nft.ownerOf(TOKEN_ID), address(vault));
     }
 
@@ -459,8 +535,16 @@ contract SeavaultFulfillForkTest is BaseFork {
     }
 
     function _activateUsdcPolicy() private returns (Seavault.CollectionWitness[] memory) {
+        return _activateUsdcPolicy(new Seavault.TokenFloor[](0));
+    }
+
+    function _activateUsdcPolicy(Seavault.TokenFloor[] memory usdcTokenFloors)
+        private
+        returns (Seavault.CollectionWitness[] memory)
+    {
         PolicyFixture.Rule memory usdcRule =
-            PolicyFixture.Rule(address(nft), USDC_PRICE, USDC_PRICE);
+            PolicyFixture.bounds(address(nft), USDC_PRICE, USDC_PRICE);
+        usdcRule.tokenFloors = usdcTokenFloors;
         bytes32 nativeLeaf = PolicyFixture.leaf(policy);
         bytes32 usdcLeaf = PolicyFixture.usdcLeaf(usdcRule);
         vm.prank(owner);

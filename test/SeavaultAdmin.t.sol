@@ -143,16 +143,46 @@ contract SeavaultAdminTest is VaultTest {
         assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
     }
 
+    /// @dev Orders vouched for under a larger fee share have to go when the cap comes down. Raising
+    ///      it loosens policy, which no outstanding order can violate.
+    function test_onlyLoweringFeeCapIncrementsSeaportCounter() public {
+        uint256 feeBps = vault.maxFeeBps();
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        vm.startPrank(owner);
+        vault.setMaxFeeBps(feeBps);
+        vault.setMaxFeeBps(feeBps + 1);
+        assertEq(seaport.getCounter(address(vault)), counterBefore);
+
+        vault.setMaxFeeBps(feeBps);
+        vm.stopPrank();
+        assertEq(vault.maxFeeBps(), feeBps);
+        assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+    }
+
+    function test_onlyLoweringOrderDurationIncrementsSeaportCounter() public {
+        uint256 duration = vault.maxOrderDuration();
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        vm.startPrank(owner);
+        vault.setMaxOrderDuration(duration);
+        vault.setMaxOrderDuration(duration + 1);
+        assertEq(seaport.getCounter(address(vault)), counterBefore);
+
+        vault.setMaxOrderDuration(duration);
+        vm.stopPrank();
+        assertEq(vault.maxOrderDuration(), duration);
+        assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+    }
+
     function test_setPolicy() public {
         setNftPolicy(5 ether, 3 ether);
         vm.startPrank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
         vault.setMaxOrderDuration(1 days);
         vault.setMaxFeeBps(2500);
         vm.stopPrank();
 
         assertEq(vault.policyRoot(), collectionPolicyRoot());
-        assertEq(vault.tokenListingFloor(address(nft), TOKEN_ID), 9 ether);
         assertEq(vault.maxOrderDuration(), 1 days);
         assertEq(vault.maxFeeBps(), 2500);
     }
@@ -169,8 +199,6 @@ contract SeavaultAdminTest is VaultTest {
         vault.setKeeper(keeper);
         _expectUnauthorized();
         vault.setPolicyRoot(bytes32(0), bytes32(uint256(1)));
-        _expectUnauthorized();
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
         _expectUnauthorized();
         vault.setMaxOrderDuration(1);
         _expectUnauthorized();

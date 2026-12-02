@@ -19,7 +19,7 @@ import {ICreateX} from "../src/interfaces/ICreateX.sol";
 ///      becomes the fee admin and the initial fee recipient.
 ///
 ///      Deploy:
-///        FACTORY_SALT_SEED=seavault-factory-v3 \
+///        FACTORY_SALT_SEED=seavault-factory-v4 \
 ///        W_NATIVE=0x4200000000000000000000000000000000000006 \
 ///        USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
 ///        forge script script/DeploySeavaultFactory.s.sol --rpc-url base --account deployer \
@@ -27,12 +27,13 @@ import {ICreateX} from "../src/interfaces/ICreateX.sol";
 ///
 ///      Predict, without touching a key:
 ///        forge script script/DeploySeavaultFactory.s.sol --sig "predict(address,string)" \
-///        0xDEPLOYER seavault-factory-v3 --rpc-url base
+///        0xDEPLOYER seavault-factory-v4 --rpc-url base
 contract DeploySeavaultFactory is Script {
     ICreateX public constant CREATE_X = ICreateX(0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed);
     address public constant SEAPORT_V1_6 = 0x0000000000000068F116a894984e2DB1123eB395;
     address public constant OPENSEA_CONDUIT = 0x1E0049783F008A0085193E00003D00cd54003c71;
     bytes32 private constant LEGACY_FACTORY_SALT_SEED_HASH = keccak256("seavault-factory-v1");
+    bytes32 private constant V3_FACTORY_SALT_SEED_HASH = keccak256("seavault-factory-v3");
     uint256 private constant CONSTRUCTOR_ARGS_LENGTH = 5 * 32;
 
     struct DeploymentRecord {
@@ -55,7 +56,13 @@ contract DeploySeavaultFactory is Script {
 
     function run() external returns (SeavaultFactory factory) {
         string memory saltSeed = _requiredSaltSeed();
-        if (keccak256(bytes(saltSeed)) == LEGACY_FACTORY_SALT_SEED_HASH) {
+        bytes32 saltSeedHash = keccak256(bytes(saltSeed));
+        // Each of these seeds already holds a factory with earlier vault code on Ethereum. Reusing
+        // one on another chain would put different logic behind the same address.
+        if (
+            saltSeedHash == LEGACY_FACTORY_SALT_SEED_HASH
+                || saltSeedHash == V3_FACTORY_SALT_SEED_HASH
+        ) {
             revert LegacyFactorySaltSeed();
         }
         address seaport = vm.envOr("SEAPORT", SEAPORT_V1_6);

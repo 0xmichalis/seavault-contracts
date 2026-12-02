@@ -143,8 +143,8 @@ contract VaultInvariantHandler is Test {
         vm.prank(owners[0]);
         vault = factory.createVault(keccak256("invariants"), _keeper());
         taker = new InvariantTaker(vault);
-        nftPolicy = PolicyFixture.Rule(address(nft), UNIT, UNIT);
-        editionPolicy = PolicyFixture.Rule(address(edition), UNIT, UNIT);
+        PolicyFixture.assign(nftPolicy, address(nft), UNIT, UNIT);
+        PolicyFixture.assign(editionPolicy, address(edition), UNIT, UNIT);
 
         vm.startPrank(owners[0]);
         vault.setPolicyRoot(bytes32(0), PolicyFixture.root(nftPolicy, editionPolicy));
@@ -409,20 +409,32 @@ contract VaultInvariantHandler is Test {
         editionPolicy.floor = floor;
         nftPolicy.ceiling = ceiling;
         editionPolicy.ceiling = ceiling;
+        // Clear old token floors when lowering the ceiling below the valuation.
+        if (ceiling < UNIT) delete nftPolicy.tokenFloors;
+        else _setTokenFloor(seed % NFT_COUNT, overrideFloor);
         bytes32 previous = vault.policyRoot();
         bytes32 next = PolicyFixture.root(nftPolicy, editionPolicy);
         vm.startPrank(owners[ownerIndex]);
         vault.setPolicyRoot(previous, next);
-        if (previous != next) ++generation;
-        vault.setTokenListingFloor(address(nft), seed % NFT_COUNT, overrideFloor);
-        // Clear old per-token overrides when lowering the ceiling below the valuation.
-        if (ceiling < UNIT) {
-            for (uint256 i; i < NFT_COUNT; ++i) {
-                vault.setTokenListingFloor(address(nft), i, 0);
-            }
-        }
-        vault.setMaxFeeBps(bound(seed >> 16, 0, 1000));
+        // The vault retires outstanding orders whenever one of these setters can tighten policy.
+        bool retired = previous != next;
+        uint256 feeBps = bound(seed >> 16, 0, 1000);
+        retired = feeBps < vault.maxFeeBps() || retired;
+        vault.setMaxFeeBps(feeBps);
         vm.stopPrank();
+        if (retired) ++generation;
+    }
+
+    /// @dev A zero floor drops the token's entry, which leaves the token to the collection floor.
+    function _setTokenFloor(uint256 tokenId, uint256 floorPerUnit) private {
+        Seavault.TokenFloor[] storage tokenFloors = nftPolicy.tokenFloors;
+        for (uint256 i; i < tokenFloors.length; ++i) {
+            if (tokenFloors[i].tokenId != tokenId) continue;
+            tokenFloors[i] = tokenFloors[tokenFloors.length - 1];
+            tokenFloors.pop();
+            break;
+        }
+        if (floorPerUnit != 0) tokenFloors.push(Seavault.TokenFloor(tokenId, floorPerUnit));
     }
 
     function setBudgets(uint256 nativeAmount, uint256 wethAmount) external preservesPortfolio {
@@ -530,7 +542,7 @@ contract VaultInvariantHandler is Test {
         } else if (action == 6) {
             data = abi.encodeCall(vault.setPolicyRoot, (vault.policyRoot(), bytes32(0)));
         } else if (action == 7) {
-            data = abi.encodeCall(vault.setTokenListingFloor, (address(nft), seed % NFT_COUNT, 1));
+            data = abi.encodeCall(vault.setMaxFeeBps, (10_000));
         } else if (action == 8) {
             data = abi.encodeCall(vault.setKeeper, (address(taker)));
         } else if (action == 9) {

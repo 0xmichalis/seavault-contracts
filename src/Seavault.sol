@@ -50,9 +50,10 @@ import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
 ///      owner transaction.
 ///
 ///      Policy binds whenever Seaport asks, and Seaport stops asking once an order is validated
-///      on-chain, which anyone can do with its signature, or partially filled. Replacing the collection
-///      policy root bumps the Seaport counter to retire those orders too. Other policy changes reach
-///      them through a cancel or a counter bump. Orders outlive validation by at most twice the
+///      on-chain, which anyone can do with its signature, or partially filled. Every change that can
+///      tighten what the keeper may sign therefore bumps the Seaport counter to retire those orders
+///      too: replacing the policy root, which holds every collection and token bound, and lowering
+///      `maxFeeBps` or `maxOrderDuration`. Orders outlive validation by at most twice the
 ///      `maxOrderDuration` in force when the vault vouched: an order may neither span nor start
 ///      further ahead than that.
 contract Seavault is Ownable2Step, IERC1271 {
@@ -74,6 +75,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     uint256 private constant DEFAULT_MAX_ORDER_DURATION = 30 days;
     uint256 private constant MAX_POLICY_DEPTH = 10;
     uint256 private constant MAX_POLICY_COLLECTIONS = 2 ** MAX_POLICY_DEPTH;
+    uint256 private constant MAX_TOKEN_FLOORS = 64;
 
     bytes32 private constant EIP712_DOMAIN_TYPEHASH = keccak256(
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -107,21 +109,27 @@ contract Seavault is Ownable2Step, IERC1271 {
     /// @notice Largest share of a sale, in basis points, that may be routed to non-vault recipients.
     uint256 public maxFeeBps;
 
-    /// @notice Owner's commitment to collection floors and ceilings. Zero disables listings, bids
-    ///         and buys.
+    /// @notice Owner's commitment to collection floors and ceilings and to the tokens with a floor
+    ///         of their own. Zero disables listings, bids and buys.
     bytes32 public policyRoot;
 
-    /// @notice Native-denominated per-token floor override. Zero falls back to the collection floor.
-    mapping(address collection => mapping(uint256 tokenId => uint256 floorPerUnit)) public
-        tokenListingFloor;
+    /// @notice A token's own floor, which replaces its collection's floor in the same currency. Zero
+    ///         keeps the token from being listed in that currency.
+    struct TokenFloor {
+        uint256 tokenId;
+        uint256 floorPerUnit;
+    }
 
-    /// @notice The collection's minimum proceeds and maximum spend per NFT, the leaf's salt, and
-    ///         its inclusion proof against `policyRoot`. Amounts use the order currency's base units.
+    /// @notice The collection's minimum proceeds and maximum spend per NFT, its tokens with a floor
+    ///         of their own, the leaf's salt, and its inclusion proof against `policyRoot`. Amounts
+    ///         use the order currency's base units.
+    /// @dev The leaf commits to all of `tokenFloors`, so a witness cannot leave a token's floor out.
     struct CollectionWitness {
         address collection;
         uint256 floor;
         uint256 ceiling;
         bytes32 salt;
+        TokenFloor[] tokenFloors;
         bytes32[] siblings;
     }
 
@@ -134,9 +142,6 @@ contract Seavault is Ownable2Step, IERC1271 {
 
     event KeeperUpdated(address keeper);
     event PolicyRootUpdated(bytes32 indexed root);
-    event TokenListingFloorUpdated(
-        address indexed collection, uint256 indexed tokenId, uint256 floorPerUnit
-    );
     event MaxOrderDurationUpdated(uint256 maxOrderDuration);
     event MaxFeeBpsUpdated(uint256 maxFeeBps);
     event NativeBuyAllowanceUpdated(uint256 allowance);
@@ -243,9 +248,9 @@ contract Seavault is Ownable2Step, IERC1271 {
     ///        a sign-in, `abi.encode(OPENSEA_LOGIN_TAG, messageBody, deadline, ownerSignature)`, where
     ///        `messageBody` is the sign-in message minus its first two lines and their newlines.
     /// @dev Reverts rather than returning a non-magic value, so failures surface with a reason.
-    ///      Orders must be signed one at a time: Seaport hands contract signers the single-order
-    ///      digest, so a keeper signature over a bulk-order root never verifies. The encoding is
-    ///      word-aligned, so Seaport never mistakes it for a bulk-order proof either.
+    ///      Orders must be signed one at a time: whatever the signature's length, Seaport asks a
+    ///      contract signer about the single-order digest and passes it the bytes untouched, so a
+    ///      keeper signature over a bulk-order root never verifies.
     ///
     ///      A cancellation digest hashes an `OrderHash` struct, never an order, so vouching for one
     ///      approves that cancellation and nothing Seaport could fill. That is why it skips policy
@@ -318,7 +323,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     function setKeeper(address newKeeper) external onlyOwner {
         if (newKeeper == address(0)) revert ZeroAddress();
         keeper = newKeeper;
-        seaport.incrementCounter();
+        _retireOrders();
         emit KeeperUpdated(newKeeper);
     }
 
@@ -330,18 +335,8 @@ contract Seavault is Ownable2Step, IERC1271 {
         if (currentRoot != expectedRoot) revert PolicyRootMismatch(expectedRoot, currentRoot);
         if (currentRoot == newRoot) return;
         policyRoot = newRoot;
-        seaport.incrementCounter();
+        _retireOrders();
         emit PolicyRootUpdated(newRoot);
-    }
-
-    /// @notice Sets a token's own native-denominated listing floor. An override still requires a
-    ///         collection witness so the vault can enforce the ceiling as well as the floor.
-    function setTokenListingFloor(address collection, uint256 tokenId, uint256 floorPerUnit)
-        external
-        onlyOwner
-    {
-        tokenListingFloor[collection][tokenId] = floorPerUnit;
-        emit TokenListingFloorUpdated(collection, tokenId, floorPerUnit);
     }
 
     /// @notice Reports whether the vault supports a currency. Orders also need a matching policy.
@@ -349,14 +344,22 @@ contract Seavault is Ownable2Step, IERC1271 {
         return token == NATIVE_TOKEN || token == wNative || token == usdc;
     }
 
+    /// @notice Sets the longest span and start delay of an order. Lowering it revokes outstanding
+    ///         orders, which the vault vouched for under the longer bound.
     function setMaxOrderDuration(uint256 newMaxOrderDuration) external onlyOwner {
+        bool tightens = newMaxOrderDuration < maxOrderDuration;
         maxOrderDuration = newMaxOrderDuration;
+        if (tightens) _retireOrders();
         emit MaxOrderDurationUpdated(newMaxOrderDuration);
     }
 
+    /// @notice Sets the largest fee share of a sale. Lowering it revokes outstanding orders, which
+    ///         the vault vouched for under the larger share.
     function setMaxFeeBps(uint256 newMaxFeeBps) external onlyOwner {
         if (newMaxFeeBps > BPS_DENOMINATOR) revert InvalidFeeBps(newMaxFeeBps);
+        bool tightens = newMaxFeeBps < maxFeeBps;
         maxFeeBps = newMaxFeeBps;
+        if (tightens) _retireOrders();
         emit MaxFeeBpsUpdated(newMaxFeeBps);
     }
 
@@ -410,8 +413,8 @@ contract Seavault is Ownable2Step, IERC1271 {
     ///      with the fill fraction alike, so the bound holds for partial fills too. Native payment
     ///      comes out of the vault's balance and `nativeBuyAllowance`, counted at what is sent;
     ///      Seaport refunds whatever a falling price leaves, without restoring the allowance.
-    ///      The vault's own listings are refused: buying one would only move its NFT to the owner
-    ///      at the cost of the fees.
+    ///      The vault's own orders are refused: Seaport skips the signature check when the caller
+    ///      is the offerer, so one would settle without ever being held to policy.
     function buy(
         AdvancedOrder calldata order,
         bytes32 fulfillerConduitKey,
@@ -477,6 +480,9 @@ contract Seavault is Ownable2Step, IERC1271 {
         factory.syncVaultOwnership(owner(), previousPendingOwner);
     }
 
+    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, conduit approvals and
+    ///      outstanding orders carry over, so an owner who does not trust the previous one has to
+    ///      replace them before funding the vault.
     function acceptOwnership() public override {
         address previousOwner = owner();
         address previousPendingOwner = pendingOwner();
@@ -517,6 +523,9 @@ contract Seavault is Ownable2Step, IERC1271 {
     }
 
     /// @notice Returns ERC20 funds to the current owner after opt-in.
+    /// @dev `token` is not held to the payment tokens. The recipient is fixed, so the most a keeper
+    ///      gains from any contract with an ERC20-shaped `transfer`, a legacy NFT included, is
+    ///      handing the owner their own asset.
     function autoWithdrawERC20(address token, uint256 amount) external onlyOwnerOrKeeper {
         _checkAutoWithdraw();
         IERC20(token).safeTransfer(owner(), amount);
@@ -634,9 +643,15 @@ contract Seavault is Ownable2Step, IERC1271 {
             }
 
             CollectionWitness memory policy = _collectionPolicy(witnesses, item.token);
-            uint256 floorPerUnit =
-                paysUsdc ? 0 : tokenListingFloor[item.token][item.identifierOrCriteria];
-            if (floorPerUnit == 0) floorPerUnit = policy.floor;
+            uint256 floorPerUnit = policy.floor;
+            // A token with a floor of its own answers to that floor alone, zero included.
+            TokenFloor[] memory tokenFloors = policy.tokenFloors;
+            for (uint256 j; j < tokenFloors.length; ++j) {
+                if (tokenFloors[j].tokenId == item.identifierOrCriteria) {
+                    floorPerUnit = tokenFloors[j].floorPerUnit;
+                    break;
+                }
+            }
             if (floorPerUnit == 0) revert CollectionNotListable(item.token);
 
             // Selling below the ceiling would let the keeper buy and sell back at a loss repeatedly.
@@ -706,11 +721,20 @@ contract Seavault is Ownable2Step, IERC1271 {
         address previous;
         for (uint256 i; i < witnesses.length; ++i) {
             CollectionWitness memory witness = witnesses[i];
-            if (witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH) {
+            if (
+                witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH
+                    || witness.tokenFloors.length > MAX_TOKEN_FLOORS
+            ) {
                 revert InvalidCollectionWitness();
             }
             bytes32 inner = keccak256(
-                abi.encode(witness.collection, witness.floor, witness.ceiling, witness.salt)
+                abi.encode(
+                    witness.collection,
+                    witness.floor,
+                    witness.ceiling,
+                    witness.salt,
+                    witness.tokenFloors
+                )
             );
             // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
             bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));
@@ -811,6 +835,11 @@ contract Seavault is Ownable2Step, IERC1271 {
         if (!SignatureChecker.isValidSignatureNow(owner(), approval, ownerSignature)) {
             revert UnauthorizedSigner();
         }
+    }
+
+    /// @dev Shared by every setter that revokes orders, which keeps the runtime under the size cap.
+    function _retireOrders() private {
+        seaport.incrementCounter();
     }
 
     function _checkOwnerOrKeeper() private view {

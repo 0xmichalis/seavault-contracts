@@ -8,7 +8,8 @@ import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 
 /// @notice Creates a vault through the factory, owned by the broadcasting key.
 /// @dev The vault lands on the same address on every chain for a given (owner, salt), so run this
-///      with the same owner and salt per chain.
+///      with the same owner and salt per chain. That owner is the creating wallet: after a vault
+///      is transferred, its address on the remaining chains still belongs to the creator.
 ///
 ///      Create:
 ///        FACTORY=0x… KEEPER=0x… VAULT_SALT=primary \
