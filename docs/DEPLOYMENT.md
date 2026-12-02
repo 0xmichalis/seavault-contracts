@@ -54,9 +54,8 @@ The script rejects the reserved `seavault-factory-v1` and `seavault-factory-v3` 
 holds a factory with earlier vault code on Ethereum, and reusing one on another chain would put
 different logic behind the same address.
 A new factory seed yields a fresh factory and a fresh set of vault addresses, which is how you
-roll out a new vault version. A new vault salt can create a replacement after the owner
-transfers their current vault away.
-A wallet can own only one vault per factory per chain, including vaults received through ownership transfers.
+roll out a new vault version. A wallet can own several vaults from one factory: each new vault
+salt creates another, next to any received through ownership transfers.
 
 `--verify` uses the `[etherscan]` config and a single `ETHERSCAN_API_KEY`. Zora and Shape are not on
 Etherscan; verify those with `--verifier blockscout --verifier-url <explorer>/api`.
