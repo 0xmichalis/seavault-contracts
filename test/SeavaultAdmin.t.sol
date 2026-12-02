@@ -143,6 +143,70 @@ contract SeavaultAdminTest is VaultTest {
         assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
     }
 
+    /// @dev The vault cannot compare an override with the collection floor it replaces, so lowering
+    ///      and clearing one retire outstanding orders like raising it does.
+    function test_tokenFloorChangeIncrementsSeaportCounter() public {
+        uint256[3] memory floors = [uint256(9 ether), 1 ether, 0];
+        for (uint256 i; i < floors.length; ++i) {
+            uint256 counterBefore = seaport.getCounter(address(vault));
+
+            vm.expectEmit(true, true, false, true, address(vault));
+            emit Seavault.TokenListingFloorUpdated(address(nft), TOKEN_ID, floors[i]);
+            vm.prank(owner);
+            vault.setTokenListingFloor(address(nft), TOKEN_ID, floors[i]);
+
+            assertEq(vault.tokenListingFloor(address(nft), TOKEN_ID), floors[i]);
+            assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+        }
+    }
+
+    function test_unchangedTokenFloorLeavesOrdersLive() public {
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        vm.recordLogs();
+        vm.startPrank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID + 1, 0);
+        vm.stopPrank();
+
+        assertEq(seaport.getCounter(address(vault)), counterBefore);
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
+    /// @dev Orders vouched for under a larger fee share have to go when the cap comes down. Raising
+    ///      it loosens policy, which no outstanding order can violate.
+    function test_onlyLoweringFeeCapIncrementsSeaportCounter() public {
+        uint256 feeBps = vault.maxFeeBps();
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        vm.startPrank(owner);
+        vault.setMaxFeeBps(feeBps);
+        vault.setMaxFeeBps(feeBps + 1);
+        assertEq(seaport.getCounter(address(vault)), counterBefore);
+
+        vault.setMaxFeeBps(feeBps);
+        vm.stopPrank();
+        assertEq(vault.maxFeeBps(), feeBps);
+        assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+    }
+
+    function test_onlyLoweringOrderDurationIncrementsSeaportCounter() public {
+        uint256 duration = vault.maxOrderDuration();
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        vm.startPrank(owner);
+        vault.setMaxOrderDuration(duration);
+        vault.setMaxOrderDuration(duration + 1);
+        assertEq(seaport.getCounter(address(vault)), counterBefore);
+
+        vault.setMaxOrderDuration(duration);
+        vm.stopPrank();
+        assertEq(vault.maxOrderDuration(), duration);
+        assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+    }
+
     function test_setPolicy() public {
         setNftPolicy(5 ether, 3 ether);
         vm.startPrank(owner);

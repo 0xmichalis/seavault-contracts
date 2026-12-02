@@ -50,11 +50,11 @@ import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
 ///      owner transaction.
 ///
 ///      Policy binds whenever Seaport asks, and Seaport stops asking once an order is validated
-///      on-chain, which anyone can do with its signature, or partially filled. Replacing the collection
-///      policy root bumps the Seaport counter to retire those orders too. Other policy changes reach
-///      them through a cancel or a counter bump. Orders outlive validation by at most twice the
-///      `maxOrderDuration` in force when the vault vouched: an order may neither span nor start
-///      further ahead than that.
+///      on-chain, which anyone can do with its signature, or partially filled. Every change that can
+///      tighten what the keeper may sign therefore bumps the Seaport counter to retire those orders
+///      too: replacing the collection policy root, changing a token floor, and lowering `maxFeeBps`
+///      or `maxOrderDuration`. Orders outlive validation by at most twice the `maxOrderDuration` in
+///      force when the vault vouched: an order may neither span nor start further ahead than that.
 contract Seavault is Ownable2Step, IERC1271 {
     using SafeERC20 for IERC20;
 
@@ -320,7 +320,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     function setKeeper(address newKeeper) external onlyOwner {
         if (newKeeper == address(0)) revert ZeroAddress();
         keeper = newKeeper;
-        seaport.incrementCounter();
+        _retireOrders();
         emit KeeperUpdated(newKeeper);
     }
 
@@ -332,17 +332,22 @@ contract Seavault is Ownable2Step, IERC1271 {
         if (currentRoot != expectedRoot) revert PolicyRootMismatch(expectedRoot, currentRoot);
         if (currentRoot == newRoot) return;
         policyRoot = newRoot;
-        seaport.incrementCounter();
+        _retireOrders();
         emit PolicyRootUpdated(newRoot);
     }
 
-    /// @notice Sets a token's own native-denominated listing floor. An override still requires a
-    ///         collection witness so the vault can enforce the ceiling as well as the floor.
+    /// @notice Sets a token's own native-denominated listing floor and revokes outstanding orders
+    ///         in the same transaction. An override still requires a collection witness so the vault
+    ///         can enforce the ceiling as well as the floor.
+    /// @dev The override replaces a collection floor the vault only sees inside a witness, so it
+    ///      cannot tell a higher floor from a lower one and treats every change as a tightening.
     function setTokenListingFloor(address collection, uint256 tokenId, uint256 floorPerUnit)
         external
         onlyOwner
     {
+        if (tokenListingFloor[collection][tokenId] == floorPerUnit) return;
         tokenListingFloor[collection][tokenId] = floorPerUnit;
+        _retireOrders();
         emit TokenListingFloorUpdated(collection, tokenId, floorPerUnit);
     }
 
@@ -351,14 +356,22 @@ contract Seavault is Ownable2Step, IERC1271 {
         return token == NATIVE_TOKEN || token == wNative || token == usdc;
     }
 
+    /// @notice Sets the longest span and start delay of an order. Lowering it revokes outstanding
+    ///         orders, which the vault vouched for under the longer bound.
     function setMaxOrderDuration(uint256 newMaxOrderDuration) external onlyOwner {
+        bool tightens = newMaxOrderDuration < maxOrderDuration;
         maxOrderDuration = newMaxOrderDuration;
+        if (tightens) _retireOrders();
         emit MaxOrderDurationUpdated(newMaxOrderDuration);
     }
 
+    /// @notice Sets the largest fee share of a sale. Lowering it revokes outstanding orders, which
+    ///         the vault vouched for under the larger share.
     function setMaxFeeBps(uint256 newMaxFeeBps) external onlyOwner {
         if (newMaxFeeBps > BPS_DENOMINATOR) revert InvalidFeeBps(newMaxFeeBps);
+        bool tightens = newMaxFeeBps < maxFeeBps;
         maxFeeBps = newMaxFeeBps;
+        if (tightens) _retireOrders();
         emit MaxFeeBpsUpdated(newMaxFeeBps);
     }
 
@@ -817,6 +830,11 @@ contract Seavault is Ownable2Step, IERC1271 {
         if (!SignatureChecker.isValidSignatureNow(owner(), approval, ownerSignature)) {
             revert UnauthorizedSigner();
         }
+    }
+
+    /// @dev Shared by every setter that revokes orders, which keeps the runtime under the size cap.
+    function _retireOrders() private {
+        seaport.incrementCounter();
     }
 
     function _checkOwnerOrKeeper() private view {

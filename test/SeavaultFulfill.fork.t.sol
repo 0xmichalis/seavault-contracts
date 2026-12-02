@@ -294,6 +294,57 @@ contract SeavaultFulfillForkTest is BaseFork {
         assertEq(nft.ownerOf(TOKEN_ID), address(vault));
     }
 
+    /// @dev The keeper can have Seaport validate a listing for a token the vault does not hold yet,
+    ///      so a floor the owner sets ahead of the deposit has to retire that listing too.
+    function test_tokenFloorRevokesValidatedListing() public {
+        Order[] memory orders = new Order[](1);
+        orders[0] = _signed(_listing(PRICE));
+        vm.prank(taker);
+        SEAPORT.validate(orders);
+
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * PRICE);
+        nft.mint(address(vault), TOKEN_ID);
+
+        vm.expectRevert(Seavault.DigestMismatch.selector);
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE}(orders[0], bytes32(0));
+
+        // Signed again under the new counter, the same price is held to the override.
+        Order memory relisted = _signed(_listing(PRICE));
+        vm.expectRevert(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, 100 * PRICE, PRICE)
+        );
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE}(relisted, bytes32(0));
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
+    /// @dev A validated listing paying the old fee share has to go when the owner lowers the cap.
+    function test_loweredFeeCapRevokesValidatedListing() public {
+        nft.mint(address(vault), TOKEN_ID);
+        uint256 fee = PRICE / 9;
+        OrderComponents memory components = _listing(PRICE);
+        ConsiderationItem memory proceeds = components.consideration[0];
+        components.consideration = new ConsiderationItem[](2);
+        components.consideration[0] = proceeds;
+        components.consideration[1] = ConsiderationItem(
+            ItemType.NATIVE, address(0), 0, fee, fee, payable(makeAddr("feeRecipient"))
+        );
+        Order[] memory orders = new Order[](1);
+        orders[0] = _signed(components);
+        vm.prank(taker);
+        SEAPORT.validate(orders);
+
+        vm.prank(owner);
+        vault.setMaxFeeBps(500);
+
+        vm.expectRevert(Seavault.DigestMismatch.selector);
+        vm.prank(taker);
+        SEAPORT.fulfillOrder{value: PRICE + fee}(orders[0], bytes32(0));
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
     function test_keeperCanCancelValidatedListingForFlaggedVault() public {
         nft.mint(address(vault), TOKEN_ID);
         OrderComponents[] memory components = new OrderComponents[](1);

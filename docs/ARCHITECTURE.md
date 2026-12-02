@@ -31,16 +31,18 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   relative value.
 - **Seaport stops asking the vault once an order is validated on-chain or partially filled.** Anyone
   can validate a posted order with its signature, and collection offers with a quantity fill
-  partially as a matter of course. Updating the collection policy root also bumps the vault's
-  Seaport counter in the same transaction. That revokes outstanding orders even if Seaport has
-  validated or partially filled them.
-  Their reach is bounded, though: an order may neither span nor start more than `maxOrderDuration`
+  partially as a matter of course. Every setter that can tighten policy therefore bumps the vault's
+  Seaport counter in the same transaction: `setPolicyRoot` with a different root,
+  `setTokenListingFloor` with a different floor, and `setMaxFeeBps` or `setMaxOrderDuration` with a
+  lower value. That revokes outstanding orders even if Seaport has validated or partially filled
+  them, and the keeper reposts under the new counter. Raising the fee cap or the duration leaves
+  orders live.
+  Their reach is bounded as well: an order may neither span nor start more than `maxOrderDuration`
   ahead of the moment the vault vouches for it, so none of them outlives twice the value in force
-  at that moment. Lowering `maxOrderDuration` later reaches only orders not yet vouched for.
+  at that moment.
 - `setKeeper` also bumps the vault's Seaport counter, so it revokes every outstanding order at once,
   validated or not. `incrementCounter` (owner) does the same without rotating, and `cancelOrders`
-  (owner or keeper) retracts single orders. Cancel or bump after tightening the other policy settings
-  if validated orders have to obey them.
+  (owner or keeper) retracts single orders.
 - **Gasless cancels.** OpenSea cancels an order offchain once its offerer signs
   `OrderHash(bytes32 orderHash)` under Seaport's domain, and the vault vouches for that signature
   when its keeper made it. That digest types an `OrderHash`, never an order, so it cannot approve a

@@ -117,6 +117,8 @@ The vault owner sets the parameters below.
 2. Call `setTokenListingFloor` where a token needs its own native-denominated bound. Include a native
    row for the collection even if it has a zero default floor and ceiling. A positive floor,
    including an override, is raised to at least the ceiling when the vault validates listings.
+   A token with an override cannot be listed for USDC. Every change to an override bumps the Seaport
+   counter and retires outstanding orders, so set overrides before the keeper starts posting.
 3. Call `setConduitApprovalForAll(collection, true)` for every collection the vault sells from.
 4. Call `setConduitAllowance` with a finite amount for each of wrapped native and USDC the vault
    will bid or buy in. The allowance caps spending in the approved token. The keeper can wrap
@@ -125,9 +127,9 @@ The vault owner sets the parameters below.
    native asset. Each buy draws the allowance down, so top it up as needed.
 6. Adjust `setMaxOrderDuration` (default 30 days) and `setMaxFeeBps` (default 1000 = 10%) if the
    defaults do not fit the marketplace's fee structure. The duration caps both how long an order
-   may run and how far ahead it may start, so an order Seaport has validated never carries old
-   policy for more than twice the duration it was validated under; lowering it later does not
-   shorten those orders. The keeper should read `maxFeeBps` before posting: a listing whose
+   may run and how far ahead it may start, so no order outlives twice the duration the vault
+   vouched for it under. Lowering either setting bumps the Seaport counter and retires outstanding
+   orders. The keeper should read `maxFeeBps` before posting: a listing whose
    marketplace fee plus creator earnings exceed it fails validation.
 7. Move the NFTs and the funds for bids and buys into the vault, then point the keeper at it and
    watch it in dry-run mode before letting it post orders. Give the keeper the snapshot whose root

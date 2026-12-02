@@ -413,16 +413,25 @@ contract VaultInvariantHandler is Test {
         bytes32 next = PolicyFixture.root(nftPolicy, editionPolicy);
         vm.startPrank(owners[ownerIndex]);
         vault.setPolicyRoot(previous, next);
-        if (previous != next) ++generation;
-        vault.setTokenListingFloor(address(nft), seed % NFT_COUNT, overrideFloor);
+        // The vault retires outstanding orders whenever one of these setters can tighten policy.
+        bool retired = previous != next;
+        retired = _setTokenFloor(seed % NFT_COUNT, overrideFloor) || retired;
         // Clear old per-token overrides when lowering the ceiling below the valuation.
         if (ceiling < UNIT) {
             for (uint256 i; i < NFT_COUNT; ++i) {
-                vault.setTokenListingFloor(address(nft), i, 0);
+                retired = _setTokenFloor(i, 0) || retired;
             }
         }
-        vault.setMaxFeeBps(bound(seed >> 16, 0, 1000));
+        uint256 feeBps = bound(seed >> 16, 0, 1000);
+        retired = feeBps < vault.maxFeeBps() || retired;
+        vault.setMaxFeeBps(feeBps);
         vm.stopPrank();
+        if (retired) ++generation;
+    }
+
+    function _setTokenFloor(uint256 tokenId, uint256 floor) private returns (bool changed) {
+        changed = vault.tokenListingFloor(address(nft), tokenId) != floor;
+        vault.setTokenListingFloor(address(nft), tokenId, floor);
     }
 
     function setBudgets(uint256 nativeAmount, uint256 wethAmount) external preservesPortfolio {
