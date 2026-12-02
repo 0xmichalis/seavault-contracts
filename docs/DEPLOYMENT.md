@@ -84,8 +84,8 @@ FACTORY_SALT_SEED=seavault-factory-e2e-1 \
 The factory owner manages which modules creators can select. Deploy the yield offer module
 separately on Base or Ethereum, using the factory's address in `FACTORY`. The script uses the
 factory's Seaport, wrapped native token and USDC. The module settles USDC bids only when that USDC
-is the one Aave v3 lists on the chain: check that `usdcYieldReserveToken()` on the deployed module
-is Aave's aUSDC, and expect zero for a factory without it.
+is canonical USDC on Ethereum or native USDC on Base: check that `usdcYieldReserveToken()` on the
+deployed module is Aave's aUSDC for it, and expect zero for a factory set to any other token.
 
 ```sh
 forge script --root . script/DeploySeavaultYieldOfferModule.s.sol --rpc-url base --account deployer --broadcast --verify

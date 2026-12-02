@@ -72,7 +72,8 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   opt-ins and nothing else: the keeper, policy root, conduit approvals, allowances and every
   outstanding ordinary order carry over, so a vault moved between your own wallets keeps trading.
   When it changes hands, the previous owner's keeper can still trade at the previous owner's bounds
-  until the new owner replaces them. Take the vault over empty, or accept and reconfigure in one
+  until the new owner replaces them, USDC bids funded by aUSDC the vault holds included. Take the
+  vault over empty, or accept and reconfigure in one
   transaction from a contract wallet: call `setKeeper` for your own key, which also revokes every
   order the old keeper signed, activate your own policy root, which replaces every collection and
   token bound, and review the conduit approvals and allowances before funding it.
@@ -293,11 +294,14 @@ seller proceeds. A zero rate disables them.
 
 USDC bids have no switch. The vault's balance of Aave's aUSDC, the token
 `usdcYieldReserveToken()` returns, enables them: supply USDC to Aave on the vault's behalf or send
-it aUSDC. Withdrawing the aUSDC stops them. The module settles USDC bids only where Aave lists the
-factory's USDC, and `usdcYieldReserveToken()` is zero elsewhere.
+it aUSDC. Withdrawing the aUSDC stops them without revoking them: a signed bid fills again once the
+vault holds enough aUSDC. The module settles USDC bids only for canonical USDC on Ethereum and
+native USDC on Base, and `usdcYieldReserveToken()` is zero for a factory set to any other token.
 
 Every rate change and ownership transfer revokes the outstanding yield offers in both payment
 tokens, and the Seaport counter still revokes them when the keeper or collection policy changes.
+A vault that keeps the rate at zero has no call that revokes only its yield offers at once: cancel
+them one by one, or advance the counter and retire its ordinary orders with them.
 
 These bids spend neither the conduit allowance nor `nativeBuyAllowance`, and leave USDC the vault
 holds outside Aave alone. The vault's wstETH and aUSDC balances are their budgets, and with them
@@ -328,7 +332,8 @@ second open.
 The seller of a WETH bid chooses the block a fill lands in and can move the pool price inside the
 same transaction, so the gap between the market rate and the rate cap is the seller's to take. Set
 the rate close to the market and budget for every fill to cost the full rate. A USDC bid redeems
-aUSDC one for one, which leaves no rate to set and nothing for the seller to take.
+aUSDC one for one, within a unit of Aave's rounding, which leaves no rate to set and nothing for
+the seller to take.
 
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
 marketplace requires that marketplace's integration. Using this feature requires a vault created

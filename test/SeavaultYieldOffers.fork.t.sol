@@ -17,14 +17,9 @@ import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
 import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 import {BaseFork} from "./helpers/BaseFork.sol";
+import {IAaveSupply} from "./helpers/IAaveSupply.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {MockERC721} from "./mocks/TokenMocks.sol";
-
-interface IAaveSupply {
-    error NotEnoughAvailableUserBalance();
-
-    function supply(address asset, uint256 amount, address onBehalfOf, uint16 referralCode) external;
-}
 
 contract SeavaultYieldOffersForkTest is BaseFork {
     address private constant BASE_WSTETH = 0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452;

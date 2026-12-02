@@ -92,7 +92,9 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
     }
 
     /// @inheritdoc ISeavaultHookModule
-    /// @dev Disables funding and invalidates signed offers even when funding was already disabled.
+    /// @dev Disables wstETH funding and invalidates signed offers even when it was already
+    ///      disabled. USDC bids have no setting to clear: the keeper can sign new ones against the
+    ///      aUSDC the vault holds.
     function onVaultOwnershipChanged() external {
         if (msg.sender != address(this)) revert NotVault();
         _setYieldOfferFunding(_yieldOfferState(), 0);
@@ -287,7 +289,8 @@ contract SeavaultYieldOfferModule is ISeavaultYieldOffers {
     }
 
     /// @dev Redeems exactly `amount` of USDC from the vault's Aave deposit. Aave burns as much of
-    ///      the vault's aUSDC, and reverts when the vault holds less or the market cannot pay.
+    ///      the vault's aUSDC, rounded up by at most one unit, and reverts when the vault holds less
+    ///      or the market cannot pay.
     function _withdrawUsdc(uint256 amount) private returns (uint256 withdrawn) {
         IERC20 token = IERC20(usdc);
         uint256 held = token.balanceOf(address(this));

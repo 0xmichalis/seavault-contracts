@@ -15,6 +15,7 @@ import {SeavaultYieldOfferModule} from "../src/SeavaultYieldOfferModule.sol";
 import {IAavePool} from "../src/interfaces/IAavePool.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
 import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
+import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {VaultTest} from "./helpers/VaultTest.sol";
 import {MockERC20} from "./mocks/TokenMocks.sol";
@@ -70,6 +71,13 @@ contract MockAavePool is IAavePool {
         aToken.burn(msg.sender, amount - shortfall);
         MockERC20(asset).mint(to, amount - shortfall);
         return amount;
+    }
+}
+
+/// @dev Reads the chain id in a call of its own, after a test has changed it.
+contract AaveMarketLookup {
+    function aavePool(address usdc) external view returns (IAavePool) {
+        return YieldOfferModuleDeployment.aavePool(usdc);
     }
 }
 
@@ -173,6 +181,8 @@ contract SeavaultYieldOffersTest is VaultTest {
         assertFalse(yieldOffers.closedYieldOffers(digest));
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
 
+        vm.expectEmit(address(vault));
+        emit ISeavaultYieldOffers.YieldOfferFilled(digest, WETH, PRICE, SWAP_INPUT);
         (SpentItem[] memory offerItems, ReceivedItem[] memory consideration) =
             _generate(bid, context);
         assertEq(offerItems[0].amount, PRICE);
@@ -468,6 +478,51 @@ contract SeavaultYieldOffersTest is VaultTest {
         _generate(bid, context);
         assertEq(aUsdc.balanceOf(address(vault)), 0);
         assertEq(IERC20(usdc).balanceOf(address(vault)), 7e6 + USDC_PRICE);
+    }
+
+    function test_usdcYieldOffersFollowRateAndOwnershipChanges() public {
+        _activateUsdcPolicy();
+        ISeavaultYieldOffers.YieldOffer memory bid = _usdcBid();
+        bytes memory context = _usdcContext(bid);
+        _preview(bid, TOKEN_ID, context);
+
+        // The wstETH rate shares its revision with USDC offers.
+        _setRate(RATE);
+        vm.expectRevert(Seavault.UnauthorizedSigner.selector);
+        _preview(bid, TOKEN_ID, context);
+
+        context = _usdcContext(bid);
+        _preview(bid, TOKEN_ID, context);
+        vm.prank(owner);
+        vault.transferOwnership(stranger);
+        vm.prank(stranger);
+        vault.acceptOwnership();
+        vm.expectRevert(Seavault.UnauthorizedSigner.selector);
+        _preview(bid, TOKEN_ID, context);
+
+        // Nothing switches USDC bids off for the new owner: the keeper and policy carry over, and
+        // the aUSDC in the vault funds what that keeper signs next.
+        context = _usdcContext(bid);
+        _generate(bid, context);
+        assertEq(aUsdc.balanceOf(address(vault)), USDC_RESERVE - USDC_PRICE);
+    }
+
+    function test_aaveMarketIsPinnedToTheChainAndItsCanonicalUsdc() public {
+        AaveMarketLookup lookup = new AaveMarketLookup();
+        address ethereumUsdc = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
+        address baseUsdc = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
+
+        vm.chainId(1);
+        assertEq(address(lookup.aavePool(ethereumUsdc)), 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2);
+        assertEq(address(lookup.aavePool(baseUsdc)), address(0));
+
+        vm.chainId(8453);
+        assertEq(address(lookup.aavePool(baseUsdc)), 0xA238Dd80C259a72e81d7e4664a9801593F98d1c5);
+        assertEq(address(lookup.aavePool(ethereumUsdc)), address(0));
+        assertEq(address(lookup.aavePool(address(0))), address(0));
+
+        vm.chainId(10);
+        assertEq(address(lookup.aavePool(baseUsdc)), address(0));
     }
 
     function test_yieldOfferRejectsPaymentTokensWithoutAReserve() public {
