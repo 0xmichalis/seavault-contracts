@@ -17,7 +17,9 @@ jobs:
             - name: Install Foundry
               uses: foundry-rs/foundry-toolchain@v1
               with:
-                  version: stable
+                  # Pinned so a new release cannot change formatter, linter or compiler output
+                  # under an unrelated pull request.
+                  version: v1.10.1
 
             - name: Install dependencies
               run: forge soldeer install
