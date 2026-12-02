@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
+import {TokenTransferrerErrors} from "seaport-types/src/interfaces/TokenTransferrerErrors.sol";
 import {ItemType, OrderType} from "seaport-types/src/lib/ConsiderationEnums.sol";
 import {
     AdvancedOrder,
@@ -289,18 +290,45 @@ contract SeavaultFulfillForkTest is BaseFork {
     }
 
     function test_takerFillsVaultOffer() public {
-        deal(WETH, address(vault), PRICE);
+        IERC20 wstETH = IERC20(0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452);
+        uint256 reserve = 2 ether;
+        deal(address(wstETH), owner, reserve);
+        vm.prank(owner);
+        assertTrue(wstETH.transfer(address(vault), reserve));
+        assertEq(wstETH.balanceOf(address(vault)), reserve);
+        assertEq(IERC20(WETH).balanceOf(address(vault)), 0);
+
         nft.mint(taker, TOKEN_ID);
         Order memory order = _signed(_offer(PRICE));
 
         vm.startPrank(taker);
         nft.setApprovalForAll(address(SEAPORT), true);
-        assertTrue(SEAPORT.fulfillOrder(order, bytes32(0)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                TokenTransferrerErrors.TokenTransferGenericFailure.selector,
+                WETH,
+                address(vault),
+                taker,
+                0,
+                PRICE
+            )
+        );
+        SEAPORT.fulfillOrder(order, bytes32(0));
         vm.stopPrank();
+
+        deal(WETH, address(vault), PRICE);
+        vm.prank(taker);
+        assertTrue(SEAPORT.fulfillOrder(order, bytes32(0)));
 
         assertEq(nft.ownerOf(TOKEN_ID), address(vault));
         assertEq(IERC20(WETH).balanceOf(taker), PRICE);
         assertEq(IERC20(WETH).balanceOf(address(vault)), 0);
+        assertEq(wstETH.balanceOf(address(vault)), reserve);
+
+        vm.prank(owner);
+        vault.withdrawERC20(address(wstETH), owner, reserve);
+        assertEq(wstETH.balanceOf(address(vault)), 0);
+        assertEq(wstETH.balanceOf(owner), reserve);
     }
 
     function test_keeperUnwrapsRealWethBackIntoTheClone() public {
