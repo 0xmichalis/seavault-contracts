@@ -177,6 +177,30 @@ contract SeavaultFulfillForkTest is BaseFork {
         assertEq(IERC20(WETH).balanceOf(owner), ownerWethBalance + PRICE);
     }
 
+    /// @dev The collection's USDC floor says nothing about a token the owner priced on its own in
+    ///      the native currency, so that token only sells natively.
+    function test_seaportRejectsUsdcListingOfTokenWithNativeFloor() public {
+        Seavault.CollectionWitness[] memory witnesses = _activateUsdcPolicy();
+        nft.mint(address(vault), TOKEN_ID);
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * PRICE);
+        OrderComponents memory components = _listing(USDC_PRICE);
+        components.consideration[0].itemType = ItemType.ERC20;
+        components.consideration[0].token = USDC;
+        Order memory order = _signed(components, witnesses);
+        deal(USDC, taker, USDC_PRICE);
+
+        vm.startPrank(taker);
+        IERC20(USDC).approve(address(SEAPORT), USDC_PRICE);
+        vm.expectRevert(
+            abi.encodeWithSelector(Seavault.TokenNotListableInUsdc.selector, address(nft), TOKEN_ID)
+        );
+        SEAPORT.fulfillOrder(order, bytes32(0));
+        vm.stopPrank();
+
+        assertEq(nft.ownerOf(TOKEN_ID), address(vault));
+    }
+
     /// @dev A dump listing is unfillable even though the keeper key signed it, and the vault's revert
     ///      reason surfaces through Seaport.
     function test_seaportRejectsListingBelowFloor() public {

@@ -109,7 +109,8 @@ order. Use the NFT offers when listing or buying, and the NFT consideration when
 For native orders, a collection with token floors only needs an explicit native row with a zero
 default floor and its configured ceiling, even when that ceiling is zero. The vault applies a
 nonzero token override before raising the resulting floor to the proven ceiling. USDC listings
-use their collection's USDC floor and ceiling.
+use their collection's USDC floor and ceiling. The vault refuses them for a token with an override,
+whose native floor does not price USDC proceeds: clear the override to list that token for USDC.
 The salts protect unrevealed collection rows against guessing from a root or sibling hash.
 Token-level overrides and global vault limits are readable on-chain.
 

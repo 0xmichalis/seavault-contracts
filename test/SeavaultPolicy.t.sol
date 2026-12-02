@@ -125,6 +125,51 @@ contract SeavaultPolicyTest is VaultTest {
         );
     }
 
+    /// @dev A token's native floor cannot be held against USDC proceeds, and the collection's USDC
+    ///      floor would undercut it, so an override keeps the token out of USDC listings.
+    function test_tokenFloorKeepsTokenOutOfUsdcListings() public {
+        (, Seavault.CollectionWitness[] memory witnesses) = _activateBothCurrencies();
+        OrderComponents memory sale = _usdcListing(TOKEN_ID);
+        bytes memory notListable = abi.encodeWithSelector(
+            Seavault.TokenNotListableInUsdc.selector, address(nft), TOKEN_ID
+        );
+
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * FLOOR);
+        _expectValidationRejection(notListable, sale, witnesses);
+        _assertValid(_usdcListing(TOKEN_ID + 1), witnesses);
+
+        // The smallest override is as native as the largest.
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
+        _expectValidationRejection(notListable, sale, witnesses);
+
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID, 0);
+        _assertValid(sale, witnesses);
+    }
+
+    function test_usdcBundleRejectsAnyTokenWithAFloorOverride() public {
+        (, Seavault.CollectionWitness[] memory witnesses) = _activateBothCurrencies();
+        OrderComponents memory bundle = _usdcListing(TOKEN_ID);
+        OfferItem memory first = bundle.offer[0];
+        bundle.offer = new OfferItem[](2);
+        bundle.offer[0] = first;
+        bundle.offer[1] = OfferItem(ItemType.ERC721, address(nft), TOKEN_ID + 1, 1, 1);
+        bundle.consideration[0] = payment(usdc, 2 * USDC_CEILING, address(vault));
+        _assertValid(bundle, witnesses);
+
+        vm.prank(owner);
+        vault.setTokenListingFloor(address(nft), TOKEN_ID + 1, FLOOR);
+        _expectValidationRejection(
+            abi.encodeWithSelector(
+                Seavault.TokenNotListableInUsdc.selector, address(nft), TOKEN_ID + 1
+            ),
+            bundle,
+            witnesses
+        );
+    }
+
     function test_rejectsNativeAndWrappedFeesOnUsdcOrders() public {
         (, Seavault.CollectionWitness[] memory witnesses) = _activateBothCurrencies();
         OrderComponents memory sale = listing(USDC_CEILING);
@@ -244,6 +289,12 @@ contract SeavaultPolicyTest is VaultTest {
             PolicyFixture.withSibling(nftPolicy, usdcLeaf),
             PolicyFixture.withSibling(usdcRule, nativeLeaf)
         );
+    }
+
+    function _usdcListing(uint256 tokenId) private view returns (OrderComponents memory order) {
+        order = listing(USDC_CEILING);
+        order.offer[0].identifierOrCriteria = tokenId;
+        order.consideration[0] = payment(usdc, USDC_CEILING, address(vault));
     }
 
     function _assertValid(

@@ -112,6 +112,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     bytes32 public policyRoot;
 
     /// @notice Native-denominated per-token floor override. Zero falls back to the collection floor.
+    ///         A token with an override cannot be listed for USDC, which its floor does not price.
     mapping(address collection => mapping(uint256 tokenId => uint256 floorPerUnit)) public
         tokenListingFloor;
 
@@ -161,6 +162,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     error MalformedNativeItem(address token);
     error PaymentTokenNotAllowed(address token);
     error CollectionNotListable(address collection);
+    error TokenNotListableInUsdc(address collection, uint256 tokenId);
     error CollectionNotBiddable(address collection);
     error PriceBelowFloor(uint256 requiredProceeds, uint256 proceeds);
     error PriceAboveCeiling(uint256 maxSpend, uint256 spend);
@@ -634,8 +636,12 @@ contract Seavault is Ownable2Step, IERC1271 {
             }
 
             CollectionWitness memory policy = _collectionPolicy(witnesses, item.token);
-            uint256 floorPerUnit =
-                paysUsdc ? 0 : tokenListingFloor[item.token][item.identifierOrCriteria];
+            uint256 floorPerUnit = tokenListingFloor[item.token][item.identifierOrCriteria];
+            // A native floor cannot be held against USDC proceeds, and the collection's USDC floor
+            // would undercut it.
+            if (paysUsdc && floorPerUnit != 0) {
+                revert TokenNotListableInUsdc(item.token, item.identifierOrCriteria);
+            }
             if (floorPerUnit == 0) floorPerUnit = policy.floor;
             if (floorPerUnit == 0) revert CollectionNotListable(item.token);
 
