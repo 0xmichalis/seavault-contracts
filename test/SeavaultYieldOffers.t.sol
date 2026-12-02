@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
@@ -183,6 +184,34 @@ contract SeavaultYieldOffersTest is VaultTest {
         ROUTER.setInput(maxInput);
         _generate(bid, context);
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE - maxInput);
+    }
+
+    function test_yieldOfferSpendsNoMoreThanTheWstethBalance() public {
+        _setRate(RATE);
+        // The owner leaves one wei less than the fill swaps.
+        vm.prank(owner);
+        vault.withdrawERC20(WSTETH, owner, RESERVE - SWAP_INPUT + 1);
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bytes memory context = _context(bid, keeperPk);
+        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IERC20Errors.ERC20InsufficientBalance.selector,
+                address(vault),
+                SWAP_INPUT - 1,
+                SWAP_INPUT
+            )
+        );
+        _generate(bid, context);
+        assertFalse(yieldOffers.closedYieldOffers(digest));
+        assertEq(IERC20(WSTETH).balanceOf(address(vault)), SWAP_INPUT - 1);
+        assertEq(IERC20(WSTETH).allowance(address(vault), address(ROUTER)), 0);
+        assertEq(IERC20(WETH).allowance(address(vault), address(seaport)), 0);
+
+        MockERC20(WSTETH).mint(address(vault), 1);
+        _generate(bid, context);
+        assertEq(IERC20(WSTETH).balanceOf(address(vault)), 0);
     }
 
     function test_yieldOfferMatchesExactItemOrAnyIdInCollection() public {

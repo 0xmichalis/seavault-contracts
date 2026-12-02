@@ -56,7 +56,8 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   Seaport, with the vault paying and the owner receiving the NFTs in the same transaction. Everything paid,
   fees and tips included and counted at their highest, must fit within the offer ceilings of the
   NFTs bought, counted at their lowest. ETH spent comes out of `nativeBuyAllowance` and ERC20 out of
-  the conduit allowance; those two are the hard cap on what a compromised keeper can spend. The
+  the conduit allowance; those two are the hard cap on what a compromised keeper can spend, next to
+  the wstETH balance of a vault that funds [wstETH-backed bids](#wsteth-backed-bids). The
   vault's own orders are refused: Seaport asks for no signature when the caller is the offerer, so
   one would settle without being held to policy.
 - Residual risk: the keeper key can sell at the floor, or bid or buy at the ceiling until the
@@ -288,6 +289,10 @@ On Ethereum and Base, the owner can deposit canonical wstETH and opt into fundin
 seller proceeds. A zero rate disables funding. Every rate change and ownership transfer revokes
 the outstanding yield offers, and the Seaport counter still revokes them when the keeper or
 collection policy changes.
+
+These bids spend neither the conduit allowance nor `nativeBuyAllowance`. The vault's wstETH balance
+is their budget, and with it the cap on what a compromised keeper can spend from the reserve.
+Deposit only what the bids should be able to spend, and withdraw to lower it.
 
 The keeper signs the digest returned by `yieldOfferDigest(bid)`. The same native-denominated
 collection policy and per-unit ceiling apply to each fill. A bid specifies one ERC721 or ERC1155

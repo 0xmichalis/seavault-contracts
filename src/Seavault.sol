@@ -388,7 +388,8 @@ contract Seavault is Ownable2Step, IERC1271 {
     }
 
     /// @notice Sets how much native ETH buys may still spend. Keep it finite: together with the
-    ///         conduit allowance, it is the hard cap on what a compromised keeper can spend.
+    ///         conduit allowance, it is the hard cap on what a compromised keeper can spend
+    ///         outside a hook module, which bounds its own spending.
     function setNativeBuyAllowance(uint256 allowance) external onlyOwner {
         nativeBuyAllowance = allowance;
         emit NativeBuyAllowanceUpdated(allowance);
