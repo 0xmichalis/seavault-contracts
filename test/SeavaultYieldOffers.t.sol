@@ -10,6 +10,7 @@ import {ItemType} from "seaport-types/src/lib/ConsiderationEnums.sol";
 import {ReceivedItem, SpentItem} from "seaport-types/src/lib/ConsiderationStructs.sol";
 
 import {Seavault} from "../src/Seavault.sol";
+import {SeavaultYieldOfferModule} from "../src/SeavaultYieldOfferModule.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
 import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
@@ -53,6 +54,7 @@ contract SeavaultYieldOffersTest is VaultTest {
     uint128 private constant RATE = 0.85 ether;
 
     Seavault private unsupportedVault;
+    ISeavaultYieldOffers private yieldOffers;
 
     function setUp() public override {
         vm.chainId(8453);
@@ -65,63 +67,72 @@ contract SeavaultYieldOffersTest is VaultTest {
         ROUTER.setInput(SWAP_INPUT);
         MockERC20(WETH).mint(address(ROUTER), 1 ether);
 
-        implementation = new Seavault(address(seaport), conduit, address(subscriptions), WETH, usdc);
+        SeavaultYieldOfferModule module = new SeavaultYieldOfferModule(
+            address(seaport), WETH, WSTETH, IV3SwapRouter(address(ROUTER))
+        );
+        implementation = new Seavault(
+            address(seaport), conduit, address(subscriptions), WETH, usdc, address(module)
+        );
         vault = newVault(owner, keeper, keccak256("yield vault"));
+        yieldOffers = ISeavaultYieldOffers(address(vault));
         vm.prank(owner);
         vault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
         MockERC20(WSTETH).mint(address(vault), RESERVE);
     }
 
     function test_yieldOffersDefaultOffAndOnlyOwnerCanEnable() public {
-        assertTrue(vault.supportsInterface(type(ContractOffererInterface).interfaceId));
-        assertEq(vault.yieldReserveToken(), WSTETH);
-        assertEq(vault.maxWstethPerWeth(), 0);
+        assertTrue(yieldOffers.supportsInterface(type(ContractOffererInterface).interfaceId));
+        assertEq(yieldOffers.yieldReserveToken(), WSTETH);
+        assertEq(yieldOffers.maxWstethPerWeth(), 0);
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
 
-        vm.expectRevert(Seavault.YieldOfferFundingDisabled.selector);
+        vm.expectRevert(ISeavaultYieldOffers.YieldOfferFundingDisabled.selector);
         _preview(bid, TOKEN_ID, context);
 
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, keeper));
-        vault.setYieldOfferFunding(RATE);
+        yieldOffers.setYieldOfferFunding(RATE);
 
         _setRate(RATE);
-        assertEq(vault.maxWstethPerWeth(), RATE);
-        assertEq(vault.yieldFundingRevision(), 1);
+        assertEq(yieldOffers.maxWstethPerWeth(), RATE);
+        assertEq(yieldOffers.yieldFundingRevision(), 1);
         _setRate(RATE);
-        assertEq(vault.yieldFundingRevision(), 1);
+        assertEq(yieldOffers.yieldFundingRevision(), 1);
     }
 
     function test_yieldOfferRouteMatchesWrappedNative() public {
-        assertEq(unsupportedVault.yieldReserveToken(), address(0));
+        assertEq(unsupportedVault.yieldOfferModule(), address(0));
         vm.prank(owner);
-        vm.expectRevert(Seavault.UnsupportedYieldOfferRoute.selector);
-        unsupportedVault.setYieldOfferFunding(RATE);
+        vm.expectRevert(bytes(""));
+        ISeavaultYieldOffers(address(unsupportedVault)).setYieldOfferFunding(RATE);
     }
 
     function test_yieldOfferCallbacksOnlyAcceptPinnedSeaport() public {
         SpentItem[] memory spent = new SpentItem[](0);
-        vm.expectRevert(Seavault.NotSeaport.selector);
-        vault.generateOrder(stranger, spent, spent, "");
-        vm.expectRevert(Seavault.NotSeaport.selector);
-        vault.ratifyOrder(spent, new ReceivedItem[](0), "", new bytes32[](0), 0);
-        vm.expectRevert(Seavault.NotSeaport.selector);
-        vault.previewOrder(stranger, stranger, spent, spent, "");
+        vm.expectRevert(ISeavaultYieldOffers.NotSeaport.selector);
+        yieldOffers.generateOrder(stranger, spent, spent, "");
+        vm.expectRevert(ISeavaultYieldOffers.NotSeaport.selector);
+        yieldOffers.ratifyOrder(spent, new ReceivedItem[](0), "", new bytes32[](0), 0);
+        vm.expectRevert(ISeavaultYieldOffers.NotSeaport.selector);
+        yieldOffers.previewOrder(stranger, stranger, spent, spent, "");
+        vm.prank(owner);
+        vm.expectRevert(ISeavaultYieldOffers.NotVault.selector);
+        yieldOffers.onVaultOwnershipChanged();
     }
 
     function test_yieldOfferApprovesOnlySettlementAndClosesOnFill() public {
         _setRate(RATE);
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
-        bytes32 digest = vault.yieldOfferDigest(bid);
+        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
 
         (SpentItem[] memory preview, ReceivedItem[] memory quoted) =
             _preview(bid, TOKEN_ID, context);
         assertEq(preview[0].token, WETH);
         assertEq(preview[0].amount, PRICE);
         assertEq(quoted[0].recipient, address(vault));
-        assertFalse(vault.closedYieldOffers(digest));
+        assertFalse(yieldOffers.closedYieldOffers(digest));
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
 
         (SpentItem[] memory offerItems, ReceivedItem[] memory consideration) =
@@ -134,21 +145,21 @@ contract SeavaultYieldOffersTest is VaultTest {
         assertEq(IERC20(WETH).allowance(address(vault), address(seaport)), PRICE);
 
         vm.prank(address(seaport));
-        vm.expectRevert(Seavault.UnsettledYieldOffer.selector);
-        vault.ratifyOrder(offerItems, consideration, context, new bytes32[](0), 0);
+        vm.expectRevert(ISeavaultYieldOffers.UnsettledYieldOffer.selector);
+        yieldOffers.ratifyOrder(offerItems, consideration, context, new bytes32[](0), 0);
 
         vm.startPrank(address(seaport));
         assertTrue(IERC20(WETH).transferFrom(address(vault), stranger, PRICE));
         assertEq(
-            vault.ratifyOrder(offerItems, consideration, context, new bytes32[](0), 0),
+            yieldOffers.ratifyOrder(offerItems, consideration, context, new bytes32[](0), 0),
             ContractOffererInterface.ratifyOrder.selector
         );
         vm.stopPrank();
         assertEq(IERC20(WETH).balanceOf(address(vault)), 0);
         assertEq(IERC20(WETH).balanceOf(stranger), PRICE);
-        assertTrue(vault.closedYieldOffers(digest));
+        assertTrue(yieldOffers.closedYieldOffers(digest));
 
-        vm.expectRevert(Seavault.YieldOfferClosed.selector);
+        vm.expectRevert(ISeavaultYieldOffers.YieldOfferClosed.selector);
         _preview(bid, TOKEN_ID, context);
     }
 
@@ -158,7 +169,7 @@ contract SeavaultYieldOffersTest is VaultTest {
         ROUTER.setInput(maxInput + 1);
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
-        bytes32 digest = vault.yieldOfferDigest(bid);
+        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
 
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -166,7 +177,7 @@ contract SeavaultYieldOffersTest is VaultTest {
             )
         );
         _generate(bid, context);
-        assertFalse(vault.closedYieldOffers(digest));
+        assertFalse(yieldOffers.closedYieldOffers(digest));
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
         assertEq(IERC20(WSTETH).allowance(address(vault), address(ROUTER)), 0);
         assertEq(IERC20(WETH).allowance(address(vault), address(seaport)), 0);
@@ -181,7 +192,7 @@ contract SeavaultYieldOffersTest is VaultTest {
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
 
-        vm.expectRevert(Seavault.InvalidYieldOfferItems.selector);
+        vm.expectRevert(ISeavaultYieldOffers.InvalidYieldOfferItems.selector);
         _preview(bid, TOKEN_ID + 1, context);
 
         bid.collectionWide = true;
@@ -197,9 +208,9 @@ contract SeavaultYieldOffersTest is VaultTest {
         (, SpentItem[] memory maximum) = _items(bid, TOKEN_ID);
         bytes memory context = _context(bid, keeperPk);
 
-        vm.expectRevert(Seavault.InvalidYieldOfferItems.selector);
-        vault.previewOrder(address(seaport), stranger, new SpentItem[](2), maximum, context);
-        vm.expectRevert(Seavault.InvalidYieldOfferContext.selector);
+        vm.expectRevert(ISeavaultYieldOffers.InvalidYieldOfferItems.selector);
+        yieldOffers.previewOrder(address(seaport), stranger, new SpentItem[](2), maximum, context);
+        vm.expectRevert(ISeavaultYieldOffers.InvalidYieldOfferContext.selector);
         _preview(bid, TOKEN_ID, new bytes(5217));
     }
 
@@ -280,7 +291,7 @@ contract SeavaultYieldOffersTest is VaultTest {
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
         _setRate(0);
-        vm.expectRevert(Seavault.YieldOfferFundingDisabled.selector);
+        vm.expectRevert(ISeavaultYieldOffers.YieldOfferFundingDisabled.selector);
         _preview(bid, TOKEN_ID, context);
 
         _setRate(RATE);
@@ -292,13 +303,13 @@ contract SeavaultYieldOffersTest is VaultTest {
         _setRate(RATE);
         ISeavaultYieldOffers.YieldOffer memory bid = _bid();
         bytes memory context = _context(bid, keeperPk);
-        bytes32 digest = vault.yieldOfferDigest(bid);
+        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(Seavault.NotOwnerOrKeeper.selector, stranger));
-        vault.cancelYieldOffer(digest);
+        yieldOffers.cancelYieldOffer(digest);
         vm.prank(keeper);
-        vault.cancelYieldOffer(digest);
-        vm.expectRevert(Seavault.YieldOfferClosed.selector);
+        yieldOffers.cancelYieldOffer(digest);
+        vm.expectRevert(ISeavaultYieldOffers.YieldOfferClosed.selector);
         _preview(bid, TOKEN_ID, context);
 
         ++bid.salt;
@@ -315,13 +326,53 @@ contract SeavaultYieldOffersTest is VaultTest {
         vault.transferOwnership(stranger);
         vm.prank(stranger);
         vault.acceptOwnership();
-        assertEq(vault.maxWstethPerWeth(), 0);
-        assertEq(vault.yieldFundingRevision(), 2);
+        assertEq(yieldOffers.maxWstethPerWeth(), 0);
+        assertEq(yieldOffers.yieldFundingRevision(), 2);
+    }
+
+    function test_ownershipTransferAdvancesRevisionWhenAlreadyDisabled() public {
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bytes memory context = _context(bid, keeperPk);
+        vm.prank(owner);
+        vault.transferOwnership(stranger);
+        vm.prank(stranger);
+        vault.acceptOwnership();
+        assertEq(yieldOffers.maxWstethPerWeth(), 0);
+        assertEq(yieldOffers.yieldFundingRevision(), 1);
+
+        vm.prank(stranger);
+        yieldOffers.setYieldOfferFunding(RATE);
+        vm.expectRevert(Seavault.UnauthorizedSigner.selector);
+        _preview(bid, TOKEN_ID, context);
+    }
+
+    function test_sharedModuleKeepsVaultSettingsAndSignaturesIndependent() public {
+        _setRate(RATE);
+        Seavault otherVault = newVault(stranger, keeper, keccak256("second yield vault"));
+        ISeavaultYieldOffers otherOffers = ISeavaultYieldOffers(address(otherVault));
+        assertEq(otherVault.yieldOfferModule(), vault.yieldOfferModule());
+        assertEq(otherOffers.maxWstethPerWeth(), 0);
+
+        vm.startPrank(stranger);
+        otherVault.setPolicyRoot(bytes32(0), collectionPolicyRoot());
+        otherOffers.setYieldOfferFunding(RATE);
+        vm.stopPrank();
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bytes memory context = _context(bid, keeperPk);
+        (SpentItem[] memory minimum, SpentItem[] memory maximum) = _items(bid, TOKEN_ID);
+        vm.expectRevert(Seavault.UnauthorizedSigner.selector);
+        otherOffers.previewOrder(address(seaport), stranger, minimum, maximum, context);
+
+        bytes32 digest = yieldOffers.yieldOfferDigest(bid);
+        vm.prank(owner);
+        yieldOffers.cancelYieldOffer(digest);
+        assertTrue(yieldOffers.closedYieldOffers(digest));
+        assertFalse(otherOffers.closedYieldOffers(digest));
     }
 
     function _setRate(uint128 rate) private {
         vm.prank(owner);
-        vault.setYieldOfferFunding(rate);
+        yieldOffers.setYieldOfferFunding(rate);
     }
 
     function _bid() private view returns (ISeavaultYieldOffers.YieldOffer memory) {
@@ -354,7 +405,7 @@ contract SeavaultYieldOffersTest is VaultTest {
         view
         returns (bytes memory)
     {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, vault.yieldOfferDigest(bid));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, yieldOffers.yieldOfferDigest(bid));
         return abi.encodePacked(r, s, v);
     }
 
@@ -375,7 +426,7 @@ contract SeavaultYieldOffersTest is VaultTest {
         bytes memory context
     ) private view returns (SpentItem[] memory, ReceivedItem[] memory) {
         (SpentItem[] memory minimum, SpentItem[] memory maximum) = _items(bid, tokenId);
-        return vault.previewOrder(address(seaport), stranger, minimum, maximum, context);
+        return yieldOffers.previewOrder(address(seaport), stranger, minimum, maximum, context);
     }
 
     function _generate(ISeavaultYieldOffers.YieldOffer memory bid, bytes memory context)
@@ -384,6 +435,6 @@ contract SeavaultYieldOffersTest is VaultTest {
     {
         (SpentItem[] memory minimum, SpentItem[] memory maximum) = _items(bid, TOKEN_ID);
         vm.prank(address(seaport));
-        return vault.generateOrder(stranger, minimum, maximum, context);
+        return yieldOffers.generateOrder(stranger, minimum, maximum, context);
     }
 }

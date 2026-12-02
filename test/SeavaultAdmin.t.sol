@@ -40,21 +40,27 @@ contract SeavaultAdminTest is VaultTest {
                 keccak256("not seaport")
             )
         );
-        new Seavault(address(impostor), conduit, address(subscriptions), address(weth), usdc);
+        new Seavault(
+            address(impostor), conduit, address(subscriptions), address(weth), usdc, address(0)
+        );
     }
 
     function test_rejectsZeroAddressesAtDeployment() public {
         vm.expectRevert(Seavault.ZeroAddress.selector);
-        new Seavault(address(0), conduit, address(subscriptions), address(weth), usdc);
+        new Seavault(address(0), conduit, address(subscriptions), address(weth), usdc, address(0));
 
         vm.expectRevert(Seavault.ZeroAddress.selector);
-        new Seavault(address(seaport), address(0), address(subscriptions), address(weth), usdc);
+        new Seavault(
+            address(seaport), address(0), address(subscriptions), address(weth), usdc, address(0)
+        );
 
         vm.expectRevert(Seavault.ZeroAddress.selector);
-        new Seavault(address(seaport), conduit, address(0), address(weth), usdc);
+        new Seavault(address(seaport), conduit, address(0), address(weth), usdc, address(0));
 
         vm.expectRevert(Seavault.ZeroAddress.selector);
-        new Seavault(address(seaport), conduit, address(subscriptions), address(0), usdc);
+        new Seavault(
+            address(seaport), conduit, address(subscriptions), address(0), usdc, address(0)
+        );
     }
 
     function test_rejectsZeroOwnerOrKeeperAtInitialization() public {
@@ -105,7 +111,7 @@ contract SeavaultAdminTest is VaultTest {
     function test_canDeployWithoutUsdc() public {
         vm.chainId(1);
         Seavault withoutUsdc = new Seavault(
-            address(seaport), conduit, address(subscriptions), address(weth), address(0)
+            address(seaport), conduit, address(subscriptions), address(weth), address(0), address(0)
         );
         Seavault freshVault = newClone(withoutUsdc, keccak256("without USDC"));
         assertTrue(freshVault.paymentTokenAllowed(address(weth)));

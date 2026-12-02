@@ -17,8 +17,6 @@ import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/Signa
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {ConsiderationInterface} from "seaport-types/src/interfaces/ConsiderationInterface.sol";
-import {ContractOffererInterface} from "seaport-types/src/interfaces/ContractOffererInterface.sol";
-import {IERC165} from "seaport-types/src/interfaces/IERC165.sol";
 import {ItemType} from "seaport-types/src/lib/ConsiderationEnums.sol";
 import {
     AdvancedOrder,
@@ -26,17 +24,16 @@ import {
     CriteriaResolver,
     OfferItem,
     OrderComponents,
-    OrderParameters,
-    ReceivedItem,
-    Schema,
-    SpentItem
+    OrderParameters
 } from "seaport-types/src/lib/ConsiderationStructs.sol";
 
 import {ISeavaultYieldOffers} from "./interfaces/ISeavaultYieldOffers.sol";
-import {IV3SwapRouter} from "./interfaces/IV3SwapRouter.sol";
 import {IVaultOwnershipRegistry} from "./interfaces/IVaultOwnershipRegistry.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
+
+uint256 constant MAX_POLICY_DEPTH = 10;
+uint256 constant MAX_TOKEN_FLOORS = 64;
 
 /// @title Seavault
 /// @custom:security-contact security@kazani.ch
@@ -63,7 +60,7 @@ import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
 ///      `maxFeeBps` or `maxOrderDuration`. Orders outlive validation by at most twice the
 ///      `maxOrderDuration` in force when the vault vouched: an order may neither span nor start
 ///      further ahead than that.
-contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
+contract Seavault is Ownable2Step, IERC1271 {
     using SafeERC20 for IERC20;
 
     /// @notice Sentinel for the native asset, matching Seaport's `NATIVE` items.
@@ -80,19 +77,7 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     uint256 private constant BPS_DENOMINATOR = 10_000;
     uint256 private constant DEFAULT_MAX_FEE_BPS = 1000;
     uint256 private constant DEFAULT_MAX_ORDER_DURATION = 30 days;
-    uint256 private constant MAX_POLICY_DEPTH = 10;
     uint256 private constant MAX_POLICY_COLLECTIONS = 2 ** MAX_POLICY_DEPTH;
-    uint256 private constant MAX_TOKEN_FLOORS = 64;
-    // Nine bid fields, two offsets, a 65-byte signature and one witness of maximum depth with the
-    // most token floors.
-    uint256 private constant MAX_YIELD_OFFER_CONTEXT_LENGTH =
-        800 + MAX_POLICY_DEPTH * 32 + MAX_TOKEN_FLOORS * 64;
-    uint24 private constant YIELD_POOL_FEE = 100;
-
-    /// @notice Typed data for the keeper's authorization of a single yield offer fill.
-    bytes32 public constant YIELD_OFFER_TYPEHASH = keccak256(
-        "YieldOffer(address vault,address collection,uint8 itemType,uint256 identifier,uint256 quantity,uint256 wethAmount,uint256 startTime,uint256 endTime,uint256 salt,bool collectionWide,uint256 counter,uint64 fundingRevision)"
-    );
 
     bytes32 private constant EIP712_DOMAIN_TYPEHASH = keccak256(
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -115,10 +100,9 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
 
     address private immutable wNative;
     address private immutable usdc;
-    IV3SwapRouter private immutable yieldSwapRouter;
 
-    /// @notice Canonical wstETH reserve token, or zero when the vault has no yield offer route.
-    address public immutable yieldReserveToken;
+    /// @notice Factory-selected hook module, or zero when unavailable.
+    address public immutable yieldOfferModule;
 
     /// @notice Hot key authorized to sign orders on the vault's behalf.
     address public keeper;
@@ -161,15 +145,6 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     /// @dev Disabled by default and cleared when ownership changes.
     bool public autoWithdrawEnabled;
 
-    /// @notice Maximum wstETH input in wei per 1 WETH of seller proceeds. Zero disables funding.
-    uint128 public maxWstethPerWeth;
-
-    /// @notice Changes to funding invalidate signatures from earlier revisions.
-    uint64 public yieldFundingRevision;
-
-    /// @notice Whether a yield offer has filled or been cancelled.
-    mapping(bytes32 digest => bool closed) public closedYieldOffers;
-
     event KeeperUpdated(address keeper);
     event PolicyRootUpdated(bytes32 indexed root);
     event MaxOrderDurationUpdated(uint256 maxOrderDuration);
@@ -177,9 +152,6 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     event NativeBuyAllowanceUpdated(uint256 allowance);
     event AutoWithdrawEnabledUpdated(bool enabled);
     event EthWithdrawn(address indexed to, uint256 amount);
-    event YieldOfferFundingUpdated(uint128 maxWstethPerWeth, uint64 revision);
-    event YieldOfferCancelled(bytes32 indexed digest);
-    event YieldOfferFilled(bytes32 indexed digest, uint256 wethAmount, uint256 wstethSpent);
 
     error ZeroAddress();
     error SeaportDomainMismatch(bytes32 derived, bytes32 reported);
@@ -211,13 +183,6 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     error InvalidFeeBps(uint256 feeBps);
     error OwnershipCannotBeRenounced();
     error OpenSeaLoginExpired(uint256 deadline);
-    error NotSeaport();
-    error YieldOfferFundingDisabled();
-    error UnsupportedYieldOfferRoute();
-    error InvalidYieldOfferItems();
-    error InvalidYieldOfferContext();
-    error YieldOfferClosed();
-    error UnsettledYieldOffer();
 
     modifier onlyOwnerOrKeeper() {
         _checkOwnerOrKeeper();
@@ -229,7 +194,8 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
         address conduit_,
         address factory_,
         address wNative_,
-        address usdc_
+        address usdc_,
+        address yieldOfferModule_
     ) Ownable(address(this)) {
         if (
             seaport_ == address(0) || conduit_ == address(0) || factory_ == address(0)
@@ -251,7 +217,7 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
         wNative = wNative_;
         usdc = usdc_;
         seaportVersionHash = versionHash;
-        (yieldReserveToken, yieldSwapRouter) = _yieldOfferRoute(wNative_);
+        yieldOfferModule = yieldOfferModule_;
     }
 
     /// @notice Sets the owner, keeper and policy defaults on a new clone.
@@ -351,219 +317,6 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     ///         `OrderHash(bytes32 orderHash)` under Seaport's domain.
     function cancellationDigest(bytes32 orderHash) external view returns (bytes32) {
         return SeaportOrderHash.cancellationDigest(seaportDomainSeparator(), orderHash);
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                             YIELD OFFERS
-    //////////////////////////////////////////////////////////////*/
-
-    /// @inheritdoc ISeavaultYieldOffers
-    function setYieldOfferFunding(uint128 maxWstethPerWeth_) external onlyOwner {
-        if (maxWstethPerWeth_ != 0 && yieldReserveToken == address(0)) {
-            revert UnsupportedYieldOfferRoute();
-        }
-        _setYieldOfferFunding(maxWstethPerWeth_);
-    }
-
-    /// @inheritdoc ISeavaultYieldOffers
-    function yieldOfferDigest(YieldOffer calldata offer) external view returns (bytes32) {
-        return _yieldOfferDigest(offer);
-    }
-
-    /// @inheritdoc ISeavaultYieldOffers
-    function cancelYieldOffer(bytes32 digest) external onlyOwnerOrKeeper {
-        closedYieldOffers[digest] = true;
-        emit YieldOfferCancelled(digest);
-    }
-
-    /// @inheritdoc ContractOffererInterface
-    /// @dev Context is `abi.encode(YieldOffer, bytes keeperSignature, CollectionWitness[])`.
-    ///      The advanced order uses a zero offerer conduit key and quotes one concrete NFT item.
-    function generateOrder(
-        address,
-        SpentItem[] calldata minimumReceived,
-        SpentItem[] calldata maximumSpent,
-        bytes calldata context
-    ) external returns (SpentItem[] memory offer, ReceivedItem[] memory consideration) {
-        if (msg.sender != address(seaport)) revert NotSeaport();
-        (YieldOffer memory bid, bytes32 digest) =
-            _validateYieldOffer(minimumReceived, maximumSpent, context);
-
-        IERC20 weth = IERC20(wNative);
-        // Only one offer from this vault can use the temporary allowance in a settlement.
-        if (weth.allowance(address(this), msg.sender) != 0) revert UnsettledYieldOffer();
-        closedYieldOffers[digest] = true;
-
-        uint256 maxInput = Math.mulDiv(bid.wethAmount, maxWstethPerWeth, 1 ether);
-        IERC20 reserve = IERC20(yieldReserveToken);
-        reserve.forceApprove(address(yieldSwapRouter), maxInput);
-        uint256 spent = yieldSwapRouter.exactOutputSingle(
-            IV3SwapRouter.ExactOutputSingleParams(
-                yieldReserveToken,
-                wNative,
-                YIELD_POOL_FEE,
-                address(this),
-                bid.wethAmount,
-                maxInput,
-                0
-            )
-        );
-        reserve.forceApprove(address(yieldSwapRouter), 0);
-        weth.forceApprove(msg.sender, bid.wethAmount);
-
-        emit YieldOfferFilled(digest, bid.wethAmount, spent);
-        return _yieldOrderItems(minimumReceived[0], maximumSpent[0]);
-    }
-
-    /// @inheritdoc ContractOffererInterface
-    function ratifyOrder(
-        SpentItem[] calldata,
-        ReceivedItem[] calldata,
-        bytes calldata,
-        bytes32[] calldata,
-        uint256
-    ) external view returns (bytes4) {
-        if (msg.sender != address(seaport)) revert NotSeaport();
-        if (IERC20(wNative).allowance(address(this), msg.sender) != 0) {
-            revert UnsettledYieldOffer();
-        }
-        return this.ratifyOrder.selector;
-    }
-
-    /// @inheritdoc ContractOffererInterface
-    /// @dev Checks the signed terms and vault policy. The fill itself checks swap liquidity.
-    function previewOrder(
-        address caller,
-        address,
-        SpentItem[] calldata minimumReceived,
-        SpentItem[] calldata maximumSpent,
-        bytes calldata context
-    ) external view returns (SpentItem[] memory offer, ReceivedItem[] memory consideration) {
-        if (caller != address(seaport)) revert NotSeaport();
-        _validateYieldOffer(minimumReceived, maximumSpent, context);
-        return _yieldOrderItems(minimumReceived[0], maximumSpent[0]);
-    }
-
-    /// @inheritdoc ContractOffererInterface
-    function getSeaportMetadata()
-        external
-        pure
-        returns (string memory name, Schema[] memory schemas)
-    {
-        return ("Seavault", new Schema[](0));
-    }
-
-    /// @inheritdoc ContractOffererInterface
-    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
-        return interfaceId == type(IERC165).interfaceId
-            || interfaceId == type(ContractOffererInterface).interfaceId
-            || interfaceId == type(ISeavaultYieldOffers).interfaceId;
-    }
-
-    function _validateYieldOffer(
-        SpentItem[] calldata minimumReceived,
-        SpentItem[] calldata maximumSpent,
-        bytes calldata context
-    ) private view returns (YieldOffer memory bid, bytes32 digest) {
-        if (maxWstethPerWeth == 0) revert YieldOfferFundingDisabled();
-        if (minimumReceived.length != 1 || maximumSpent.length != 1) {
-            revert InvalidYieldOfferItems();
-        }
-        if (context.length > MAX_YIELD_OFFER_CONTEXT_LENGTH) revert InvalidYieldOfferContext();
-        bytes memory signature;
-        CollectionWitness[] memory witnesses;
-        (bid, signature, witnesses) = abi.decode(context, (YieldOffer, bytes, CollectionWitness[]));
-
-        _validateYieldOfferItems(bid, minimumReceived[0], maximumSpent[0]);
-        if (block.timestamp < bid.startTime || block.timestamp >= bid.endTime) {
-            revert InvalidTimeRange();
-        }
-        uint256 duration = bid.endTime - bid.startTime;
-        if (duration > maxOrderDuration) revert OrderDurationTooLong(maxOrderDuration, duration);
-
-        digest = _yieldOfferDigest(bid);
-        if (closedYieldOffers[digest]) revert YieldOfferClosed();
-        if (ECDSA.recover(digest, signature) != keeper) revert UnauthorizedSigner();
-
-        if (witnesses.length != 1 || witnesses[0].collection != bid.collection) {
-            revert InvalidCollectionWitness();
-        }
-        _verifyCollectionWitnesses(witnesses, false);
-        uint256 ceiling = witnesses[0].ceiling;
-        if (ceiling == 0) revert CollectionNotBiddable(bid.collection);
-        if (Math.ceilDiv(bid.wethAmount, bid.quantity) > ceiling) {
-            revert PriceAboveCeiling(ceiling * bid.quantity, bid.wethAmount);
-        }
-    }
-
-    function _validateYieldOfferItems(
-        YieldOffer memory bid,
-        SpentItem calldata payment,
-        SpentItem calldata asset
-    ) private view {
-        if (
-            payment.itemType != ItemType.ERC20 || payment.token != wNative
-                || payment.identifier != 0 || payment.amount != bid.wethAmount
-                || bid.wethAmount == 0
-        ) revert InvalidYieldOfferItems();
-        if (
-            (bid.itemType != ItemType.ERC721 && bid.itemType != ItemType.ERC1155)
-                || asset.itemType != bid.itemType || asset.token != bid.collection
-                || (!bid.collectionWide && asset.identifier != bid.identifier)
-                || asset.amount != bid.quantity || bid.quantity == 0
-                || (bid.itemType == ItemType.ERC721 && bid.quantity != 1)
-        ) revert InvalidYieldOfferItems();
-    }
-
-    function _yieldOrderItems(SpentItem calldata payment, SpentItem calldata asset)
-        private
-        view
-        returns (SpentItem[] memory offer, ReceivedItem[] memory consideration)
-    {
-        offer = new SpentItem[](1);
-        offer[0] = payment;
-        consideration = new ReceivedItem[](1);
-        consideration[0] = ReceivedItem(
-            asset.itemType, asset.token, asset.identifier, asset.amount, payable(address(this))
-        );
-    }
-
-    function _yieldOfferDigest(YieldOffer memory bid) private view returns (bytes32) {
-        return MessageHashUtils.toTypedDataHash(
-            seaportDomainSeparator(),
-            keccak256(
-                abi.encode(
-                    YIELD_OFFER_TYPEHASH,
-                    address(this),
-                    bid,
-                    seaport.getCounter(address(this)),
-                    yieldFundingRevision
-                )
-            )
-        );
-    }
-
-    function _setYieldOfferFunding(uint128 rate) private {
-        if (rate == maxWstethPerWeth) return;
-        maxWstethPerWeth = rate;
-        ++yieldFundingRevision;
-        emit YieldOfferFundingUpdated(rate, yieldFundingRevision);
-    }
-
-    function _yieldOfferRoute(address wrappedNative) private view returns (address, IV3SwapRouter) {
-        if (block.chainid == 1 && wrappedNative == 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2) {
-            return (
-                0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0,
-                IV3SwapRouter(0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45)
-            );
-        }
-        if (block.chainid == 8453 && wrappedNative == 0x4200000000000000000000000000000000000006) {
-            return (
-                0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452,
-                IV3SwapRouter(0x2626664c2603336E57B271c5C0b26F421741e481)
-            );
-        }
-        return (address(0), IV3SwapRouter(address(0)));
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -746,7 +499,12 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
                 autoWithdrawEnabled = false;
                 emit AutoWithdrawEnabledUpdated(false);
             }
-            _setYieldOfferFunding(0);
+            if (yieldOfferModule != address(0)) {
+                // Enter the module with the vault as caller for its ownership notification.
+                Address.functionCall(
+                    address(this), abi.encodeCall(ISeavaultYieldOffers.onVaultOwnershipChanged, ())
+                );
+            }
         }
         factory.syncVaultOwnership(previousOwner, previousPendingOwner);
     }
@@ -841,6 +599,11 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
     }
 
     receive() external payable {}
+
+    fallback(bytes calldata input) external returns (bytes memory) {
+        if (yieldOfferModule == address(0)) revert();
+        return Address.functionDelegateCall(yieldOfferModule, input);
+    }
 
     /*//////////////////////////////////////////////////////////////
                            POLICY ENFORCEMENT
@@ -978,26 +741,8 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
         address previous;
         for (uint256 i; i < witnesses.length; ++i) {
             CollectionWitness memory witness = witnesses[i];
-            if (
-                witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH
-                    || witness.tokenFloors.length > MAX_TOKEN_FLOORS
-            ) {
-                revert InvalidCollectionWitness();
-            }
-            bytes32 inner = keccak256(
-                abi.encode(
-                    witness.collection,
-                    witness.floor,
-                    witness.ceiling,
-                    witness.salt,
-                    witness.tokenFloors
-                )
-            );
-            // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
-            bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));
-            if (!MerkleProof.verify(witness.siblings, root, leaf)) {
-                revert InvalidCollectionWitness();
-            }
+            if (witness.collection <= previous) revert InvalidCollectionWitness();
+            verifyCollectionWitness(witness, root, paysUsdc);
             previous = witness.collection;
         }
     }
@@ -1107,5 +852,27 @@ contract Seavault is Ownable2Step, IERC1271, ISeavaultYieldOffers {
 
     function _checkAutoWithdraw() private view {
         if (!autoWithdrawEnabled) revert AutoWithdrawDisabled();
+    }
+}
+
+/// @dev The caller checks the active root and matches the witness to the order's collection.
+function verifyCollectionWitness(
+    Seavault.CollectionWitness memory witness,
+    bytes32 root,
+    bool paysUsdc
+) pure {
+    if (witness.siblings.length > MAX_POLICY_DEPTH || witness.tokenFloors.length > MAX_TOKEN_FLOORS)
+    {
+        revert Seavault.InvalidCollectionWitness();
+    }
+    bytes32 inner = keccak256(
+        abi.encode(
+            witness.collection, witness.floor, witness.ceiling, witness.salt, witness.tokenFloors
+        )
+    );
+    // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
+    bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));
+    if (!MerkleProof.verify(witness.siblings, root, leaf)) {
+        revert Seavault.InvalidCollectionWitness();
     }
 }

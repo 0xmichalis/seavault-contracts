@@ -8,6 +8,8 @@ arguments differ**. The factory deploys one implementation with each chain's Sea
 wrapped native token and USDC address fixed in its code. It creates fixed-target clones and sets
 each vault's owner and keeper in the creation transaction. Each clone holds its own assets and
 policy and accepts ETH with empty calldata, including stipend-limited transfers.
+Factories with a supported wstETH route also deploy a shared hook module and pin its address in
+the implementation.
 
 Both salts are `bytes20(sender) ++ 0x00 ++ bytes11(digest)`, which asks CreateX for a permissioned,
 chain-independent deploy: only that sender can use the salt (nobody can squat an address on a chain
@@ -91,13 +93,13 @@ FACTORY_SALT_SEED=seavault-factory-v4 \
 
 This read-only RPC step needs no wallet. It reads the latest broadcast file, requires a successful
 receipt, compares its transaction input with this build, and checks the deployed factory's wiring and
-vault implementation runtime. Recent deployment block hashes are also checked against the chain.
+vault implementation and hook module runtime. Recent deployment block hashes are also checked against the chain.
 Recording runs separately because the deployment script executes before transactions are mined.
 Pending or failed transactions produce no record.
 
 Commit the resulting `deployments/<chain-id>/<factory-address>.json`. It includes the transaction,
-block, source commit, constructor addresses (including `wNative` and `usdc`), salt seed and both
-runtime code hashes. The factory runtime hash can be used for Listoor's `VAULT_FACTORY_CODEHASHES`.
+block, source commit, constructor addresses (including `wNative` and `usdc`), salt seed and the
+runtime hashes of the deployed contracts. The factory runtime hash can be used for Listoor's `VAULT_FACTORY_CODEHASHES`.
 Clone factories require Listoor to verify `vaultImplementation` and its runtime hash. Records
 describe deployment-time values, including the initial owner.
 The ignored broadcast and cache directories remain local.

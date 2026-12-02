@@ -54,8 +54,9 @@ abstract contract VaultTest is Test {
         nft = new MockERC721();
         edition = new MockERC1155();
         weth = new MockWETH();
-        implementation =
-            new Seavault(address(seaport), conduit, address(subscriptions), address(weth), usdc);
+        implementation = new Seavault(
+            address(seaport), conduit, address(subscriptions), address(weth), usdc, address(0)
+        );
         vault = newVault(owner, keeper, keccak256("primary"));
         PolicyFixture.assign(nftPolicy, address(nft), FLOOR, CEILING);
         PolicyFixture.assign(editionPolicy, address(edition), FLOOR, CEILING);

@@ -12,6 +12,7 @@ import {ICreateX} from "./interfaces/ICreateX.sol";
 import {ISubscriptionRegistry} from "./interfaces/ISubscriptionRegistry.sol";
 import {IVaultOwnershipRegistry} from "./interfaces/IVaultOwnershipRegistry.sol";
 import {SeavaultClone} from "./libraries/SeavaultClone.sol";
+import {YieldOfferModuleDeployment} from "./libraries/YieldOfferModuleDeployment.sol";
 
 /// @title SeavaultFactory
 /// @custom:security-contact security@kazani.ch
@@ -90,6 +91,9 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     /// @notice Fixed implementation of every vault created by this factory.
     Seavault public immutable vaultImplementation;
 
+    /// @notice Shared hook module for this factory's vaults, or zero on an unsupported route.
+    address public immutable yieldOfferModule;
+
     struct PriceOverride {
         bool enabled;
         uint256 price;
@@ -128,7 +132,10 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
         conduit = conduit_;
         wNative = wNative_;
         usdc = usdc_;
-        vaultImplementation = new Seavault(seaport_, conduit_, address(this), wNative_, usdc_);
+        address module = YieldOfferModuleDeployment.deploy(seaport_, wNative_);
+        yieldOfferModule = module;
+        vaultImplementation =
+            new Seavault(seaport_, conduit_, address(this), wNative_, usdc_, module);
         subscriptionRecipient = owner_;
         trialPeriod = DEFAULT_TRIAL_PERIOD;
         emit SubscriptionUpdated(owner_, 0);

@@ -252,6 +252,7 @@ leaves existing sessions active until they expire or OpenSea revokes them.
 
     src/Seavault.sol                        shared vault implementation
     src/SeavaultFactory.sol                 deployment, registry and keeper access
+    src/SeavaultYieldOfferModule.sol         shared wstETH settlement hooks
     src/libraries/SeaportOrderHash.sol       Seaport digest re-derivation
     src/libraries/SeavaultClone.sol          fixed-target clone creation code
     script/DeploySeavaultFactory.s.sol      CREATE3 deployment of the factory
@@ -260,6 +261,12 @@ leaves existing sessions active until they expire or OpenSea revokes them.
     test/*.fork.t.sol                       real Seaport, conduit and CreateX
 
 ## wstETH-backed bids
+
+The factory deploys one shared hook module for each supported factory deployment. Its address is
+fixed in the vault implementation, and `yieldOfferModule()` returns zero when the route is
+unavailable. Call the `ISeavaultYieldOffers` interface at the vault address. The vault delegates
+those calls to the module, which uses the vault's balances and its own storage namespace in that
+vault. Seaport sees the vault as the offerer.
 
 On Ethereum and Base, the owner can deposit canonical wstETH and opt into funding WETH bids with
 `setYieldOfferFunding(maxWstethPerWeth)`. The rate is denominated in wstETH wei per 1 WETH of

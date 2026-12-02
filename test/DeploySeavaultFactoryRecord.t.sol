@@ -29,7 +29,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
     SeavaultFactory internal factory;
     address internal deployer = address(0xdE10);
     address internal initialOwner = address(0xad);
-    address internal wNative = makeAddr("wNative");
+    address internal wNative = 0x4200000000000000000000000000000000000006;
     address internal usdc = makeAddr("usdc");
     bytes32 internal transactionHash = keccak256("deployment transaction");
     bytes32 internal deploymentBlockHash = keccak256("deployment block");
@@ -40,7 +40,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
     bytes internal creationCode;
 
     function setUp() public {
-        vm.chainId(31_337);
+        vm.chainId(8453);
         vm.roll(100);
         recorder = new DeploymentRecorder();
         seed = "seavault-factory-v4";
@@ -78,7 +78,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
         returns (string memory)
     {
         return string.concat(
-            '{"chain":31337,"commit":"75a93d1","transactions":[{"hash":"',
+            '{"chain":8453,"commit":"75a93d1","transactions":[{"hash":"',
             vm.toString(transactionHash),
             '","arguments":["',
             vm.toString(salt),
@@ -125,7 +125,7 @@ contract DeploySeavaultFactoryRecordTest is Test {
     function test_recordsConfirmedDeploymentAndCodeHashes() public {
         assertEq(recorder.recordJson(broadcastJson, seed), "deployment.json");
         string memory json = recorder.recordedJson();
-        assertEq(vm.parseJsonUint(json, ".chainId"), 31_337);
+        assertEq(vm.parseJsonUint(json, ".chainId"), 8453);
         assertEq(vm.parseJsonUint(json, ".blockNumber"), 42);
         assertEq(vm.parseJsonBytes32(json, ".transactionHash"), transactionHash);
         assertEq(vm.parseJsonBytes32(json, ".blockHash"), deploymentBlockHash);
@@ -140,6 +140,10 @@ contract DeploySeavaultFactoryRecordTest is Test {
         address implementation = address(factory.vaultImplementation());
         assertEq(vm.parseJsonAddress(json, ".vaultImplementation"), implementation);
         assertEq(vm.parseJsonBytes32(json, ".vaultImplementationCodeHash"), implementation.codehash);
+        address module = factory.yieldOfferModule();
+        assertGt(module.code.length, 0);
+        assertEq(vm.parseJsonAddress(json, ".yieldOfferModule"), module);
+        assertEq(vm.parseJsonBytes32(json, ".yieldOfferModuleCodeHash"), module.codehash);
     }
 
     function test_recordsConstructorOwnerAfterOwnershipChanges() public {
@@ -235,6 +239,13 @@ contract DeploySeavaultFactoryRecordTest is Test {
     function test_rejectsDifferentVaultImplementation() public {
         vm.etch(address(factory.vaultImplementation()), hex"00fe");
         vm.expectRevert("vault implementation does not match current build");
+        recorder.recordJson(broadcastJson, seed);
+        assertEq(recorder.recordedJson(), "");
+    }
+
+    function test_rejectsDifferentYieldOfferModule() public {
+        vm.etch(factory.yieldOfferModule(), hex"00fe");
+        vm.expectRevert("yield offer module does not match current build");
         recorder.recordJson(broadcastJson, seed);
         assertEq(recorder.recordedJson(), "");
     }

@@ -31,9 +31,15 @@ contract SeavaultYieldOffersForkTest is BaseFork {
     uint128 private constant RATE = 0.85 ether;
     uint256 private constant TOKEN_ID = 42;
 
+    struct SwapRoute {
+        address weth;
+        address wsteth;
+        address router;
+    }
+
     function test_baseSellerFillsWstethBackedItemOffer() public {
         forkBase();
-        _assertSellerFill(WETH, BASE_WSTETH, BASE_ROUTER, false);
+        _assertSellerFill(SwapRoute(WETH, BASE_WSTETH, BASE_ROUTER), false);
     }
 
     function test_ethereumSellerFillsWstethBackedCollectionOffer() public {
@@ -43,49 +49,57 @@ contract SeavaultYieldOffersForkTest is BaseFork {
             return;
         }
         vm.createSelectFork(rpcUrl, ETHEREUM_FORK_BLOCK);
-        _assertSellerFill(ETHEREUM_WETH, ETHEREUM_WSTETH, ETHEREUM_ROUTER, true);
+        _assertSellerFill(SwapRoute(ETHEREUM_WETH, ETHEREUM_WSTETH, ETHEREUM_ROUTER), true);
     }
 
-    function _assertSellerFill(address weth, address wsteth, address router, bool collectionWide)
-        private
-    {
-        (address keeper, uint256 keeperPk) = makeAddrAndKey("keeper");
+    function _assertSellerFill(SwapRoute memory route, bool collectionWide) private {
         address seller = makeAddr("seller");
-        SeavaultFactory factory =
-            new SeavaultFactory(address(SEAPORT), OPENSEA_CONDUIT, address(this), weth, address(0));
-        Seavault vault = factory.createVault(bytes32(0), keeper);
         MockERC721 nft = new MockERC721();
         nft.mint(seller, TOKEN_ID);
+        Seavault vault;
+        ISeavaultYieldOffers yieldOffers;
+        AdvancedOrder memory order;
+        bytes32 digest;
+        {
+            (address keeper, uint256 keeperPk) = makeAddrAndKey("keeper");
+            SeavaultFactory factory = new SeavaultFactory(
+                address(SEAPORT), OPENSEA_CONDUIT, address(this), route.weth, address(0)
+            );
+            vault = factory.createVault(bytes32(0), keeper);
+            yieldOffers = ISeavaultYieldOffers(address(vault));
+            assertGt(factory.yieldOfferModule().code.length, 0);
+            assertEq(vault.yieldOfferModule(), factory.yieldOfferModule());
 
-        PolicyFixture.Rule memory rule = PolicyFixture.bounds(address(nft), PRICE, PRICE);
-        vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(rule));
-        assertEq(vault.yieldReserveToken(), wsteth);
-        deal(wsteth, address(vault), RESERVE);
-        assertEq(IERC20(weth).balanceOf(address(vault)), 0);
-        assertEq(IERC20(weth).allowance(address(vault), OPENSEA_CONDUIT), 0);
+            PolicyFixture.Rule memory rule = PolicyFixture.bounds(address(nft), PRICE, PRICE);
+            vault.setPolicyRoot(bytes32(0), PolicyFixture.leaf(rule));
+            assertEq(yieldOffers.yieldReserveToken(), route.wsteth);
+            deal(route.wsteth, address(vault), RESERVE);
+            assertEq(IERC20(route.weth).balanceOf(address(vault)), 0);
+            assertEq(IERC20(route.weth).allowance(address(vault), OPENSEA_CONDUIT), 0);
 
-        ISeavaultYieldOffers.YieldOffer memory bid = ISeavaultYieldOffers.YieldOffer({
-            collection: address(nft),
-            itemType: ItemType.ERC721,
-            identifier: collectionWide ? 0 : TOKEN_ID,
-            quantity: 1,
-            wethAmount: PRICE,
-            startTime: block.timestamp,
-            endTime: block.timestamp + 1 days,
-            salt: 1,
-            collectionWide: collectionWide
-        });
-        AdvancedOrder memory order = _order(vault, weth, bid);
-        order.extraData = _context(vault, bid, keeperPk, rule);
+            ISeavaultYieldOffers.YieldOffer memory bid = ISeavaultYieldOffers.YieldOffer({
+                collection: address(nft),
+                itemType: ItemType.ERC721,
+                identifier: collectionWide ? 0 : TOKEN_ID,
+                quantity: 1,
+                wethAmount: PRICE,
+                startTime: block.timestamp,
+                endTime: block.timestamp + 1 days,
+                salt: 1,
+                collectionWide: collectionWide
+            });
+            order = _order(vault, route.weth, bid);
+            order.extraData = _context(vault, bid, keeperPk, rule);
 
-        vm.expectRevert(Seavault.YieldOfferFundingDisabled.selector);
-        _fill(order, seller);
-        assertEq(nft.ownerOf(TOKEN_ID), seller);
-        assertEq(IERC20(wsteth).balanceOf(address(vault)), RESERVE);
+            vm.expectRevert(ISeavaultYieldOffers.YieldOfferFundingDisabled.selector);
+            _fill(order, seller);
+            assertEq(nft.ownerOf(TOKEN_ID), seller);
+            assertEq(IERC20(route.wsteth).balanceOf(address(vault)), RESERVE);
 
-        vault.setYieldOfferFunding(RATE);
-        bytes32 digest = vault.yieldOfferDigest(bid);
-        order.extraData = _context(vault, bid, keeperPk, rule);
+            yieldOffers.setYieldOfferFunding(RATE);
+            digest = yieldOffers.yieldOfferDigest(bid);
+            order.extraData = _context(vault, bid, keeperPk, rule);
+        }
 
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -93,26 +107,26 @@ contract SeavaultYieldOffersForkTest is BaseFork {
             )
         );
         _fill(order, seller);
-        assertFalse(vault.closedYieldOffers(digest));
-        assertEq(IERC20(wsteth).balanceOf(address(vault)), RESERVE);
-        assertEq(IERC20(weth).balanceOf(address(vault)), 0);
-        assertEq(IERC20(weth).balanceOf(seller), 0);
+        assertFalse(yieldOffers.closedYieldOffers(digest));
+        assertEq(IERC20(route.wsteth).balanceOf(address(vault)), RESERVE);
+        assertEq(IERC20(route.weth).balanceOf(address(vault)), 0);
+        assertEq(IERC20(route.weth).balanceOf(seller), 0);
 
         vm.prank(seller);
         nft.approve(address(SEAPORT), TOKEN_ID);
         assertTrue(_fill(order, seller));
 
         assertEq(nft.ownerOf(TOKEN_ID), address(vault));
-        assertEq(IERC20(weth).balanceOf(seller), PRICE);
-        assertEq(IERC20(weth).balanceOf(address(vault)), 0);
-        uint256 spent = RESERVE - IERC20(wsteth).balanceOf(address(vault));
+        assertEq(IERC20(route.weth).balanceOf(seller), PRICE);
+        assertEq(IERC20(route.weth).balanceOf(address(vault)), 0);
+        uint256 spent = RESERVE - IERC20(route.wsteth).balanceOf(address(vault));
         assertGt(spent, 0);
         assertLe(spent, PRICE * RATE / 1 ether);
-        assertEq(IERC20(wsteth).allowance(address(vault), router), 0);
-        assertEq(IERC20(weth).allowance(address(vault), address(SEAPORT)), 0);
-        assertTrue(vault.closedYieldOffers(digest));
+        assertEq(IERC20(route.wsteth).allowance(address(vault), route.router), 0);
+        assertEq(IERC20(route.weth).allowance(address(vault), address(SEAPORT)), 0);
+        assertTrue(yieldOffers.closedYieldOffers(digest));
 
-        vm.expectRevert(Seavault.YieldOfferClosed.selector);
+        vm.expectRevert(ISeavaultYieldOffers.YieldOfferClosed.selector);
         _fill(order, seller);
     }
 
@@ -127,7 +141,8 @@ contract SeavaultYieldOffersForkTest is BaseFork {
         uint256 keeperPk,
         PolicyFixture.Rule memory rule
     ) private view returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(keeperPk, vault.yieldOfferDigest(bid));
+        bytes32 digest = ISeavaultYieldOffers(address(vault)).yieldOfferDigest(bid);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(keeperPk, digest);
         return abi.encode(bid, abi.encodePacked(r, s, v), PolicyFixture.single(rule));
     }
 

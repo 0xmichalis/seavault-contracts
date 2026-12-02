@@ -23,6 +23,8 @@ contract SeavaultFactoryTest is Test {
         assertEq(implementation.conduit(), conduit);
         assertEq(address(implementation.factory()), address(factory));
         assertEq(implementation.owner(), address(implementation));
+        assertEq(factory.yieldOfferModule(), address(0));
+        assertEq(implementation.yieldOfferModule(), address(0));
         assertTrue(implementation.paymentTokenAllowed(wNative));
         assertTrue(implementation.paymentTokenAllowed(usdc));
         assertLe(address(implementation).code.length, 24_576);

@@ -6,6 +6,18 @@ import {ItemType} from "seaport-types/src/lib/ConsiderationEnums.sol";
 
 /// @notice Opt-in settlement of WETH bids from the vault's wstETH balance.
 interface ISeavaultYieldOffers is ContractOffererInterface {
+    event YieldOfferFundingUpdated(uint128 maxWstethPerWeth, uint64 revision);
+    event YieldOfferCancelled(bytes32 indexed digest);
+    event YieldOfferFilled(bytes32 indexed digest, uint256 wethAmount, uint256 wstethSpent);
+
+    error NotVault();
+    error NotSeaport();
+    error YieldOfferFundingDisabled();
+    error InvalidYieldOfferItems();
+    error InvalidYieldOfferContext();
+    error YieldOfferClosed();
+    error UnsettledYieldOffer();
+
     struct YieldOffer {
         address collection;
         ItemType itemType;
@@ -22,6 +34,24 @@ interface ISeavaultYieldOffers is ContractOffererInterface {
     /// @dev Only the owner can change the rate. Zero disables settlement. Changing the rate
     ///      invalidates outstanding yield offers.
     function setYieldOfferFunding(uint128 maxWstethPerWeth) external;
+
+    /// @notice Clears the rate and invalidates signed offers. Only the vault may notify the module.
+    function onVaultOwnershipChanged() external;
+
+    /// @notice Canonical wstETH reserve token configured for the module.
+    function yieldReserveToken() external view returns (address);
+
+    /// @notice The owner's current wstETH input rate. Zero disables funding.
+    function maxWstethPerWeth() external view returns (uint128);
+
+    /// @notice Signatures bind to this revision, which advances on funding and ownership changes.
+    function yieldFundingRevision() external view returns (uint64);
+
+    /// @notice Whether the offer with this digest has filled or been cancelled.
+    function closedYieldOffers(bytes32 digest) external view returns (bool);
+
+    /// @notice Typed data for the keeper's authorization of a single yield offer fill.
+    function YIELD_OFFER_TYPEHASH() external view returns (bytes32);
 
     /// @notice Digest the keeper signs under the vault's Seaport domain.
     /// @dev Binds the bid to this vault, chain, funding revision and Seaport counter.
