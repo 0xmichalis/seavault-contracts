@@ -183,7 +183,7 @@ contract SeavaultFulfillForkTest is BaseFork {
         Seavault.CollectionWitness[] memory witnesses = _activateUsdcPolicy();
         nft.mint(address(vault), TOKEN_ID);
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * PRICE);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 100 * PRICE));
         OrderComponents memory components = _listing(USDC_PRICE);
         components.consideration[0].itemType = ItemType.ERC20;
         components.consideration[0].token = USDC;
@@ -303,7 +303,7 @@ contract SeavaultFulfillForkTest is BaseFork {
         SEAPORT.validate(orders);
 
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * PRICE);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 100 * PRICE));
         nft.mint(address(vault), TOKEN_ID);
 
         vm.expectRevert(Seavault.DigestMismatch.selector);

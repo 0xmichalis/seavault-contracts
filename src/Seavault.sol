@@ -116,6 +116,13 @@ contract Seavault is Ownable2Step, IERC1271 {
     mapping(address collection => mapping(uint256 tokenId => uint256 floorPerUnit)) public
         tokenListingFloor;
 
+    /// @notice One token's entry in `setTokenListingFloors`. A zero floor clears the override.
+    struct TokenFloor {
+        address collection;
+        uint256 tokenId;
+        uint256 floorPerUnit;
+    }
+
     /// @notice The collection's minimum proceeds and maximum spend per NFT, the leaf's salt, and
     ///         its inclusion proof against `policyRoot`. Amounts use the order currency's base units.
     struct CollectionWitness {
@@ -336,19 +343,26 @@ contract Seavault is Ownable2Step, IERC1271 {
         emit PolicyRootUpdated(newRoot);
     }
 
-    /// @notice Sets a token's own native-denominated listing floor and revokes outstanding orders
-    ///         in the same transaction. An override still requires a collection witness so the vault
-    ///         can enforce the ceiling as well as the floor.
+    /// @notice Sets tokens' own native-denominated listing floors and, when any of them changes,
+    ///         revokes outstanding orders once for the whole batch. An override still requires a
+    ///         collection witness so the vault can enforce the ceiling as well as the floor.
     /// @dev The override replaces a collection floor the vault only sees inside a witness, so it
     ///      cannot tell a higher floor from a lower one and treats every change as a tightening.
-    function setTokenListingFloor(address collection, uint256 tokenId, uint256 floorPerUnit)
-        external
-        onlyOwner
-    {
-        if (tokenListingFloor[collection][tokenId] == floorPerUnit) return;
-        tokenListingFloor[collection][tokenId] = floorPerUnit;
-        _retireOrders();
-        emit TokenListingFloorUpdated(collection, tokenId, floorPerUnit);
+    ///      Entries apply in order, so the last one for a token wins.
+    function setTokenListingFloors(TokenFloor[] calldata floors) external onlyOwner {
+        bool changed;
+        for (uint256 i; i < floors.length; ++i) {
+            TokenFloor calldata floor = floors[i];
+            (address collection, uint256 tokenId, uint256 floorPerUnit) =
+                (floor.collection, floor.tokenId, floor.floorPerUnit);
+            mapping(uint256 => uint256) storage collectionFloors = tokenListingFloor[collection];
+            if (collectionFloors[tokenId] != floorPerUnit) {
+                collectionFloors[tokenId] = floorPerUnit;
+                changed = true;
+                emit TokenListingFloorUpdated(collection, tokenId, floorPerUnit);
+            }
+        }
+        if (changed) _retireOrders();
     }
 
     /// @notice Reports whether the vault supports a currency. Orders also need a matching policy.

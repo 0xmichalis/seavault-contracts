@@ -118,11 +118,13 @@ The vault owner sets the parameters below.
 1. Build and save the [collection policy snapshot](ARCHITECTURE.md#collection-policy-snapshots)
    with the listing floors and bid or buy ceilings. Activate its root with
    `setPolicyRoot(expectedRoot, newRoot)`. Use the root of zero as `expectedRoot` for a new vault.
-2. Call `setTokenListingFloor` where a token needs its own native-denominated bound. Include a native
-   row for the collection even if it has a zero default floor and ceiling. A positive floor,
-   including an override, is raised to at least the ceiling when the vault validates listings.
-   A token with an override cannot be listed for USDC. Every change to an override bumps the Seaport
-   counter and retires outstanding orders, so set overrides before the keeper starts posting.
+2. Call `setTokenListingFloors` with the tokens that need their own native-denominated bound, as
+   `(collection, tokenId, floorPerUnit)` entries. Include a native row for the collection even if
+   it has a zero default floor and ceiling. A positive floor, including an override, is raised to at
+   least the ceiling when the vault validates listings. A token with an override cannot be listed
+   for USDC. A call that changes any override bumps the Seaport counter once and retires
+   outstanding orders, so set overrides before the keeper starts posting and send later changes in
+   one batch.
 3. Call `setConduitApprovalForAll(collection, true)` for every collection the vault sells from.
 4. Call `setConduitAllowance` with a finite amount for each of wrapped native and USDC the vault
    will bid or buy in. The allowance caps spending in the approved token. The keeper can wrap

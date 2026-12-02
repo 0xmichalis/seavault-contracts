@@ -10,6 +10,7 @@ import {
 } from "seaport-types/src/lib/ConsiderationStructs.sol";
 
 import {Seavault} from "../src/Seavault.sol";
+import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {VaultTest} from "./helpers/VaultTest.sol";
 
 /// @notice Policy enforced on orders where the vault sells an NFT.
@@ -124,7 +125,7 @@ contract SeavaultListingTest is VaultTest {
 
     function test_perTokenFloorOverridesCollectionFloor() public {
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR * 10);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, FLOOR * 10));
 
         assertEq(validate(listing(FLOOR * 10)), MAGIC_VALUE);
         OrderComponents memory otherToken = listing(FLOOR);
@@ -141,7 +142,7 @@ contract SeavaultListingTest is VaultTest {
     function test_perTokenFloorWithoutCollectionFloor() public {
         setNftPolicy(0, CEILING);
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, FLOOR));
 
         assertEq(validate(listing(FLOOR)), MAGIC_VALUE);
 
@@ -169,7 +170,7 @@ contract SeavaultListingTest is VaultTest {
     function test_ceilingRaisesEveryFloorBelowIt() public {
         setNftPolicy(FLOOR, FLOOR * 2);
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, FLOOR / 2);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, FLOOR / 2));
 
         expectRevertOn(
             abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 2, FLOOR),

@@ -38,6 +38,16 @@ library PolicyFixture {
             : Hashes.commutativeKeccak256(leaf(first), leaf(second));
     }
 
+    /// @dev The one-entry batch for `setTokenListingFloors`.
+    function tokenFloor(address collection, uint256 tokenId, uint256 floorPerUnit)
+        internal
+        pure
+        returns (Seavault.TokenFloor[] memory floors)
+    {
+        floors = new Seavault.TokenFloor[](1);
+        floors[0] = Seavault.TokenFloor(collection, tokenId, floorPerUnit);
+    }
+
     function single(Rule memory rule) internal pure returns (Seavault.CollectionWitness[] memory) {
         Rule memory absent;
         return _witnesses(rule, absent, true, false);

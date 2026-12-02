@@ -135,17 +135,17 @@ contract SeavaultPolicyTest is VaultTest {
         );
 
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 100 * FLOOR);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 100 * FLOOR));
         _expectValidationRejection(notListable, sale, witnesses);
         _assertValid(_usdcListing(TOKEN_ID + 1), witnesses);
 
         // The smallest override is as native as the largest.
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 1));
         _expectValidationRejection(notListable, sale, witnesses);
 
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 0);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 0));
         _assertValid(sale, witnesses);
     }
 
@@ -160,7 +160,7 @@ contract SeavaultPolicyTest is VaultTest {
         _assertValid(bundle, witnesses);
 
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID + 1, FLOOR);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID + 1, FLOOR));
         _expectValidationRejection(
             abi.encodeWithSelector(
                 Seavault.TokenNotListableInUsdc.selector, address(nft), TOKEN_ID + 1
@@ -209,7 +209,7 @@ contract SeavaultPolicyTest is VaultTest {
 
     function test_tokenFloorCannotBeUsedWithoutAProvenCeiling() public {
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 1));
         _expectWitnessRejection(listing(1), new Seavault.CollectionWitness[](0));
     }
 

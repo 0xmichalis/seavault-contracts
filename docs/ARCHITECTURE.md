@@ -33,10 +33,11 @@ ownership changes. Every vault is a separate contract with its own assets, owner
   can validate a posted order with its signature, and collection offers with a quantity fill
   partially as a matter of course. Every setter that can tighten policy therefore bumps the vault's
   Seaport counter in the same transaction: `setPolicyRoot` with a different root,
-  `setTokenListingFloor` with a different floor, and `setMaxFeeBps` or `setMaxOrderDuration` with a
+  `setTokenListingFloors` with a different floor, and `setMaxFeeBps` or `setMaxOrderDuration` with a
   lower value. That revokes outstanding orders even if Seaport has validated or partially filled
   them, and the keeper reposts under the new counter. Raising the fee cap or the duration leaves
-  orders live.
+  orders live. `setTokenListingFloors` takes a batch and bumps the counter once for all of it, so
+  send the token floors that change together in one call.
   Their reach is bounded as well: an order may neither span nor start more than `maxOrderDuration`
   ahead of the moment the vault vouches for it, so none of them outlives twice the value in force
   at that moment.

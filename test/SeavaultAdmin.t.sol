@@ -6,6 +6,7 @@ import {OrderComponents} from "seaport-types/src/lib/ConsiderationStructs.sol";
 
 import {Seavault} from "../src/Seavault.sol";
 import {SeaportOrderHash} from "../src/libraries/SeaportOrderHash.sol";
+import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {VaultTest} from "./helpers/VaultTest.sol";
 import {MockSeaport} from "./mocks/MockSeaport.sol";
 
@@ -153,22 +154,57 @@ contract SeavaultAdminTest is VaultTest {
             vm.expectEmit(true, true, false, true, address(vault));
             emit Seavault.TokenListingFloorUpdated(address(nft), TOKEN_ID, floors[i]);
             vm.prank(owner);
-            vault.setTokenListingFloor(address(nft), TOKEN_ID, floors[i]);
+            vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, floors[i]));
 
             assertEq(vault.tokenListingFloor(address(nft), TOKEN_ID), floors[i]);
             assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
         }
     }
 
-    function test_unchangedTokenFloorLeavesOrdersLive() public {
+    /// @dev Every change retires all of the vault's orders, so a run of overrides goes in one batch
+    ///      and costs the keeper one round of re-signing.
+    function test_tokenFloorBatchIncrementsSeaportCounterOnce() public {
         vm.prank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 9 ether));
         uint256 counterBefore = seaport.getCounter(address(vault));
+
+        Seavault.TokenFloor[] memory floors = new Seavault.TokenFloor[](4);
+        floors[0] = Seavault.TokenFloor(address(nft), TOKEN_ID, 9 ether);
+        floors[1] = Seavault.TokenFloor(address(nft), TOKEN_ID + 1, 2 ether);
+        floors[2] = Seavault.TokenFloor(address(edition), EDITION_ID, 3 ether);
+        floors[3] = Seavault.TokenFloor(address(nft), TOKEN_ID + 1, 4 ether);
+
+        // The first entry repeats the stored floor and stays silent. The last one wins its token.
+        for (uint256 i = 1; i < floors.length; ++i) {
+            vm.expectEmit(true, true, false, true, address(vault));
+            emit Seavault.TokenListingFloorUpdated(
+                floors[i].collection, floors[i].tokenId, floors[i].floorPerUnit
+            );
+        }
+        vm.recordLogs();
+        vm.prank(owner);
+        vault.setTokenListingFloors(floors);
+
+        assertEq(vm.getRecordedLogs().length, 3);
+        assertEq(seaport.getCounter(address(vault)), counterBefore + 1);
+        assertEq(vault.tokenListingFloor(address(nft), TOKEN_ID), 9 ether);
+        assertEq(vault.tokenListingFloor(address(nft), TOKEN_ID + 1), 4 ether);
+        assertEq(vault.tokenListingFloor(address(edition), EDITION_ID), 3 ether);
+    }
+
+    function test_unchangedTokenFloorsLeaveOrdersLive() public {
+        vm.prank(owner);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 9 ether));
+        uint256 counterBefore = seaport.getCounter(address(vault));
+
+        Seavault.TokenFloor[] memory unchanged = new Seavault.TokenFloor[](2);
+        unchanged[0] = Seavault.TokenFloor(address(nft), TOKEN_ID, 9 ether);
+        unchanged[1] = Seavault.TokenFloor(address(nft), TOKEN_ID + 1, 0);
 
         vm.recordLogs();
         vm.startPrank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID + 1, 0);
+        vault.setTokenListingFloors(unchanged);
+        vault.setTokenListingFloors(new Seavault.TokenFloor[](0));
         vm.stopPrank();
 
         assertEq(seaport.getCounter(address(vault)), counterBefore);
@@ -210,7 +246,7 @@ contract SeavaultAdminTest is VaultTest {
     function test_setPolicy() public {
         setNftPolicy(5 ether, 3 ether);
         vm.startPrank(owner);
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 9 ether);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 9 ether));
         vault.setMaxOrderDuration(1 days);
         vault.setMaxFeeBps(2500);
         vm.stopPrank();
@@ -234,7 +270,7 @@ contract SeavaultAdminTest is VaultTest {
         _expectUnauthorized();
         vault.setPolicyRoot(bytes32(0), bytes32(uint256(1)));
         _expectUnauthorized();
-        vault.setTokenListingFloor(address(nft), TOKEN_ID, 1);
+        vault.setTokenListingFloors(PolicyFixture.tokenFloor(address(nft), TOKEN_ID, 1));
         _expectUnauthorized();
         vault.setMaxOrderDuration(1);
         _expectUnauthorized();
