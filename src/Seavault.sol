@@ -27,9 +27,14 @@ import {
     OrderParameters
 } from "seaport-types/src/lib/ConsiderationStructs.sol";
 
+import {ISeavaultHookModule} from "./interfaces/ISeavaultHookModule.sol";
 import {IVaultOwnershipRegistry} from "./interfaces/IVaultOwnershipRegistry.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {SeaportOrderHash} from "./libraries/SeaportOrderHash.sol";
+import {SeavaultClone} from "./libraries/SeavaultClone.sol";
+
+uint256 constant MAX_POLICY_DEPTH = 10;
+uint256 constant MAX_TOKEN_FLOORS = 64;
 
 /// @title Seavault
 /// @custom:security-contact security@kazani.ch
@@ -73,9 +78,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     uint256 private constant BPS_DENOMINATOR = 10_000;
     uint256 private constant DEFAULT_MAX_FEE_BPS = 1000;
     uint256 private constant DEFAULT_MAX_ORDER_DURATION = 30 days;
-    uint256 private constant MAX_POLICY_DEPTH = 10;
     uint256 private constant MAX_POLICY_COLLECTIONS = 2 ** MAX_POLICY_DEPTH;
-    uint256 private constant MAX_TOKEN_FLOORS = 64;
 
     bytes32 private constant EIP712_DOMAIN_TYPEHASH = keccak256(
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -88,7 +91,7 @@ contract Seavault is Ownable2Step, IERC1271 {
     /// @notice Seaport deployment whose orders this vault signs for.
     ConsiderationInterface public immutable seaport;
 
-    /// @notice The only operator the vault ever approves: Seaport's conduit for OpenSea's key.
+    /// @notice Settlement operator for ordinary Seaport orders using OpenSea's conduit key.
     address public immutable conduit;
 
     /// @notice The factory that keeps the vault's ownership index.
@@ -385,7 +388,8 @@ contract Seavault is Ownable2Step, IERC1271 {
     }
 
     /// @notice Sets how much native ETH buys may still spend. Keep it finite: together with the
-    ///         conduit allowance, it is the hard cap on what a compromised keeper can spend.
+    ///         conduit allowance, it is the hard cap on what a compromised keeper can spend
+    ///         outside a hook module, which bounds its own spending.
     function setNativeBuyAllowance(uint256 allowance) external onlyOwner {
         nativeBuyAllowance = allowance;
         emit NativeBuyAllowanceUpdated(allowance);
@@ -480,16 +484,24 @@ contract Seavault is Ownable2Step, IERC1271 {
         factory.syncVaultOwnership(owner(), previousPendingOwner);
     }
 
-    /// @dev Only the auto-withdraw opt-in is cleared. The keeper, policy root, conduit approvals and
-    ///      outstanding orders carry over, so an owner who does not trust the previous one has to
-    ///      replace them before funding the vault.
+    /// @dev Only the auto-withdraw opt-in and what the hook module ties to the owner are cleared.
+    ///      The keeper, policy root, conduit approvals and outstanding orders carry over, so an
+    ///      owner who does not trust the previous one has to replace them before funding the vault.
     function acceptOwnership() public override {
         address previousOwner = owner();
         address previousPendingOwner = pendingOwner();
         super.acceptOwnership();
-        if (autoWithdrawEnabled && previousOwner != owner()) {
-            autoWithdrawEnabled = false;
-            emit AutoWithdrawEnabledUpdated(false);
+        if (previousOwner != owner()) {
+            if (autoWithdrawEnabled) {
+                autoWithdrawEnabled = false;
+                emit AutoWithdrawEnabledUpdated(false);
+            }
+            if (hookModule() != address(0)) {
+                // Enter the module with the vault as caller for its ownership notification.
+                Address.functionCall(
+                    address(this), abi.encodeCall(ISeavaultHookModule.onVaultOwnershipChanged, ())
+                );
+            }
         }
         factory.syncVaultOwnership(previousOwner, previousPendingOwner);
     }
@@ -584,6 +596,17 @@ contract Seavault is Ownable2Step, IERC1271 {
     }
 
     receive() external payable {}
+
+    /// @notice Hook module selected when this vault was deployed, or zero for a vault with no module.
+    function hookModule() public view returns (address) {
+        return SeavaultClone.moduleAddress();
+    }
+
+    fallback(bytes calldata input) external returns (bytes memory) {
+        address module = hookModule();
+        if (module == address(0)) revert();
+        return Address.functionDelegateCall(module, input);
+    }
 
     /*//////////////////////////////////////////////////////////////
                            POLICY ENFORCEMENT
@@ -721,26 +744,8 @@ contract Seavault is Ownable2Step, IERC1271 {
         address previous;
         for (uint256 i; i < witnesses.length; ++i) {
             CollectionWitness memory witness = witnesses[i];
-            if (
-                witness.collection <= previous || witness.siblings.length > MAX_POLICY_DEPTH
-                    || witness.tokenFloors.length > MAX_TOKEN_FLOORS
-            ) {
-                revert InvalidCollectionWitness();
-            }
-            bytes32 inner = keccak256(
-                abi.encode(
-                    witness.collection,
-                    witness.floor,
-                    witness.ceiling,
-                    witness.salt,
-                    witness.tokenFloors
-                )
-            );
-            // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
-            bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));
-            if (!MerkleProof.verify(witness.siblings, root, leaf)) {
-                revert InvalidCollectionWitness();
-            }
+            if (witness.collection <= previous) revert InvalidCollectionWitness();
+            verifyCollectionWitness(witness, root, paysUsdc);
             previous = witness.collection;
         }
     }
@@ -850,5 +855,27 @@ contract Seavault is Ownable2Step, IERC1271 {
 
     function _checkAutoWithdraw() private view {
         if (!autoWithdrawEnabled) revert AutoWithdrawDisabled();
+    }
+}
+
+/// @dev The caller checks the active root and matches the witness to the order's collection.
+function verifyCollectionWitness(
+    Seavault.CollectionWitness memory witness,
+    bytes32 root,
+    bool paysUsdc
+) pure {
+    if (witness.siblings.length > MAX_POLICY_DEPTH || witness.tokenFloors.length > MAX_TOKEN_FLOORS)
+    {
+        revert Seavault.InvalidCollectionWitness();
+    }
+    bytes32 inner = keccak256(
+        abi.encode(
+            witness.collection, witness.floor, witness.ceiling, witness.salt, witness.tokenFloors
+        )
+    );
+    // The USDC tag makes leaf preimages 33 bytes for USDC, 32 for native and 64 for branches.
+    bytes32 leaf = keccak256(paysUsdc ? bytes.concat(inner, hex"01") : bytes.concat(inner));
+    if (!MerkleProof.verify(witness.siblings, root, leaf)) {
+        revert Seavault.InvalidCollectionWitness();
     }
 }

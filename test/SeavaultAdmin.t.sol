@@ -102,6 +102,18 @@ contract SeavaultAdminTest is VaultTest {
         assertEq(address(implementation).balance, 0);
     }
 
+    function testFuzz_clonePinsModuleAndReceivesEthWithColdImplementation(address module) public {
+        Seavault instance = newClone(implementation, keccak256("module selection"), module);
+        assertEq(instance.hookModule(), module);
+        assertEq(address(instance).code.length, module == address(0) ? 52 : 72);
+
+        vm.cool(address(implementation));
+        vm.deal(address(this), 1 ether);
+        assertTrue(payable(address(instance)).send(1 ether));
+        assertEq(address(instance).balance, 1 ether);
+        assertEq(address(implementation).balance, 0);
+    }
+
     function test_canDeployWithoutUsdc() public {
         vm.chainId(1);
         Seavault withoutUsdc = new Seavault(

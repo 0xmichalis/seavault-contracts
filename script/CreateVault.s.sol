@@ -24,16 +24,20 @@ contract CreateVault is Script {
     function run() external returns (Seavault vault) {
         SeavaultFactory factory = SeavaultFactory(vm.envAddress("FACTORY"));
         address keeper = vm.envAddress("KEEPER");
+        address module = vm.envOr("VAULT_MODULE", address(0));
         bytes32 salt = keccak256(bytes(vm.envOr("VAULT_SALT", string(DEFAULT_SALT))));
         address owner = msg.sender;
 
         console2.log("chain id       ", block.chainid);
         console2.log("owner          ", owner);
         console2.log("keeper     ", keeper);
+        console2.log("hook module    ", module);
         console2.log("predicted vault", factory.predictVault(owner, salt));
 
         vm.startBroadcast();
-        vault = factory.createVault(salt, keeper);
+        vault = module == address(0)
+            ? factory.createVault(salt, keeper)
+            : factory.createVault(salt, keeper, module);
         vm.stopBroadcast();
 
         console2.log("created vault  ", address(vault));

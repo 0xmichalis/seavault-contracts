@@ -5,6 +5,10 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 import {Seavault} from "../src/Seavault.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
+import {SeavaultYieldOfferModule} from "../src/SeavaultYieldOfferModule.sol";
+import {IAavePool} from "../src/interfaces/IAavePool.sol";
+import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
+import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
 import {BaseFork} from "./helpers/BaseFork.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 
@@ -37,6 +41,7 @@ contract SeavaultFactoryForkTest is BaseFork {
         assertEq(address(vault.seaport()), address(SEAPORT));
         assertEq(vault.conduit(), OPENSEA_CONDUIT);
         assertEq(address(vault.factory()), address(factory));
+        assertEq(vault.hookModule(), address(0));
         assertEq(factory.wNative(), WETH);
         assertEq(factory.usdc(), USDC);
         assertTrue(vault.paymentTokenAllowed(WETH));
@@ -102,6 +107,82 @@ contract SeavaultFactoryForkTest is BaseFork {
         assertEq(bobsVault.owner(), bob);
         assertEq(bobsVault.keeper(), bobKeeper);
         assertEq(factory.vaultImplementation().keeper(), address(0));
+    }
+
+    function test_vaultCreatorsChooseIndependentModulesAtPredictedAddresses() public {
+        address aliceReserve = makeAddr("aliceReserve");
+        address bobReserve = makeAddr("bobReserve");
+        address aliceModule = _newHookModule(aliceReserve);
+        address bobModule = _newHookModule(bobReserve);
+        vm.startPrank(factoryOwner);
+        factory.setModuleAllowed(aliceModule, true);
+        factory.setModuleAllowed(bobModule, true);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        Seavault alicesVault = factory.createVault(SALT, aliceKeeper, aliceModule);
+        vm.prank(bob);
+        Seavault bobsVault = factory.createVault(SALT, bobKeeper, bobModule);
+
+        assertEq(address(alicesVault), factory.predictVault(alice, SALT));
+        assertEq(address(bobsVault), factory.predictVault(bob, SALT));
+        assertEq(alicesVault.hookModule(), aliceModule);
+        assertEq(bobsVault.hookModule(), bobModule);
+        assertEq(ISeavaultYieldOffers(address(alicesVault)).yieldReserveToken(), aliceReserve);
+        assertEq(ISeavaultYieldOffers(address(bobsVault)).yieldReserveToken(), bobReserve);
+
+        vm.prank(factoryOwner);
+        factory.setModuleAllowed(aliceModule, false);
+        assertEq(alicesVault.hookModule(), aliceModule);
+        assertEq(ISeavaultYieldOffers(address(alicesVault)).yieldReserveToken(), aliceReserve);
+    }
+
+    function test_rejectsUnapprovedChangedAndRemovedModulesBeforeDeploying() public {
+        address module = _newHookModule(makeAddr("reserve"));
+        bytes memory originalCode = module.code;
+        address predicted = factory.predictVault(alice, SALT);
+        bytes memory errorData =
+            abi.encodeWithSelector(SeavaultFactory.ModuleNotAllowed.selector, module);
+
+        vm.prank(alice);
+        vm.expectRevert(errorData);
+        factory.createVault(SALT, aliceKeeper, module);
+        vm.prank(factoryOwner);
+        factory.setModuleAllowed(module, true);
+
+        vm.etch(module, hex"00");
+        vm.prank(alice);
+        vm.expectRevert(errorData);
+        factory.createVault(SALT, aliceKeeper, module);
+        vm.etch(module, originalCode);
+        vm.prank(factoryOwner);
+        factory.setModuleAllowed(module, false);
+
+        vm.prank(alice);
+        vm.expectRevert(errorData);
+        factory.createVault(SALT, aliceKeeper, module);
+        assertEq(predicted.code.length, 0);
+        assertEq(factory.vaultOf(alice, SALT), address(0));
+
+        vm.prank(factoryOwner);
+        factory.setModuleAllowed(module, true);
+        vm.prank(alice);
+        Seavault vault = factory.createVault(SALT, aliceKeeper, module);
+        assertEq(address(vault), predicted);
+        assertEq(vault.hookModule(), module);
+    }
+
+    function _newHookModule(address reserve) private returns (address) {
+        return address(
+            new SeavaultYieldOfferModule(
+                address(SEAPORT),
+                WETH,
+                reserve,
+                IV3SwapRouter(makeAddr("router")),
+                address(0),
+                IAavePool(address(0))
+            )
+        );
     }
 
     function test_discoversCurrentAndPendingOwnersAfterTransfers() public {

@@ -4,11 +4,13 @@ pragma solidity 0.8.28;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
 import {Seavault} from "./Seavault.sol";
 import {ICreateX} from "./interfaces/ICreateX.sol";
+import {ISeavaultHookModule} from "./interfaces/ISeavaultHookModule.sol";
 import {ISubscriptionRegistry} from "./interfaces/ISubscriptionRegistry.sol";
 import {IVaultOwnershipRegistry} from "./interfaces/IVaultOwnershipRegistry.sol";
 import {SeavaultClone} from "./libraries/SeavaultClone.sol";
@@ -90,6 +92,9 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     /// @notice Fixed implementation of every vault created by this factory.
     Seavault public immutable vaultImplementation;
 
+    /// @notice Approved runtime code hash for new vaults, or zero when the module is unavailable.
+    mapping(address module => bytes32 codeHash) public allowedModuleCodeHash;
+
     struct PriceOverride {
         bool enabled;
         uint256 price;
@@ -98,6 +103,7 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
     event VaultCreated(
         address indexed owner, address indexed vault, bytes32 indexed salt, address keeper
     );
+    event ModuleAllowanceUpdated(address indexed module, bytes32 codeHash);
     event SubscriptionUpdated(address recipient, uint256 price);
     event PriceOverrideUpdated(address indexed vault, bool enabled, uint256 price);
     event TrialPeriodUpdated(uint256 trialPeriod);
@@ -108,6 +114,8 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
 
     error ZeroAddress();
     error DuplicatePaymentToken(address token);
+    error InvalidModule(address module);
+    error ModuleNotAllowed(address module);
     error VaultAlreadyExists(bytes32 salt);
     error NotAVault(address vault);
     error SubscriptionNotRequired(address vault);
@@ -135,19 +143,62 @@ contract SeavaultFactory is Ownable2Step, ISubscriptionRegistry, IVaultOwnership
         emit TrialPeriodUpdated(DEFAULT_TRIAL_PERIOD);
     }
 
-    /// @notice Deploys a vault owned by the caller.
+    /// @notice Approves or removes a hook module for future vaults.
+    /// @dev The owner approves reviewed code that can execute with full authority in vaults.
+    function setModuleAllowed(address module, bool allowed) external onlyOwner {
+        if (module == address(0)) revert ZeroAddress();
+        bytes32 codeHash = bytes32(0);
+        if (allowed) {
+            if (
+                module.code.length == 0
+                    || !ERC165Checker.supportsInterface(
+                        module, type(ISeavaultHookModule).interfaceId
+                    )
+            ) {
+                revert InvalidModule(module);
+            }
+            codeHash = module.codehash;
+        }
+        allowedModuleCodeHash[module] = codeHash;
+        emit ModuleAllowanceUpdated(module, codeHash);
+    }
+
+    /// @notice Deploys a vault owned by the caller with no hook module.
     /// @param salt Chosen by the caller; distinguishes multiple vaults with the same owner and fixes
     ///        the vault's address across chains.
     /// @param keeper Hot key authorized to sign orders for the vault.
     /// @dev Any native value is deposited into the new vault in this same transaction.
     function createVault(bytes32 salt, address keeper) external payable returns (Seavault vault) {
+        return _createVault(salt, keeper, address(0));
+    }
+
+    /// @notice Deploys a vault owned by the caller with the specified approved hook module.
+    /// @dev Zero selects no module. The chosen address is fixed in the vault's code.
+    function createVault(bytes32 salt, address keeper, address module)
+        external
+        payable
+        returns (Seavault vault)
+    {
+        return _createVault(salt, keeper, module);
+    }
+
+    function _createVault(bytes32 salt, address keeper, address module)
+        private
+        returns (Seavault vault)
+    {
         if (keeper == address(0)) revert ZeroAddress();
         if (vaultOf[msg.sender][salt] != address(0)) revert VaultAlreadyExists(salt);
+        if (module != address(0)) {
+            bytes32 codeHash = allowedModuleCodeHash[module];
+            if (codeHash == bytes32(0) || module.codehash != codeHash) {
+                revert ModuleNotAllowed(module);
+            }
+        }
 
         vault = Seavault(
             payable(CREATE_X.deployCreate3(
                     _createXSalt(msg.sender, salt),
-                    SeavaultClone.initCode(address(vaultImplementation))
+                    SeavaultClone.initCode(address(vaultImplementation), module)
                 ))
         );
         vault.initialize(msg.sender, keeper);

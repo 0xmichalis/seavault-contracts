@@ -79,6 +79,28 @@ FACTORY_SALT_SEED=seavault-factory-e2e-1 \
   forge script script/DeploySeavaultFactory.s.sol --rpc-url base --browser --broadcast
 ```
 
+## Hook modules
+
+The factory owner manages which modules creators can select. Deploy the yield offer module
+separately on Base or Ethereum, using the factory's address in `FACTORY`. The script uses the
+factory's Seaport, wrapped native token and USDC. The module settles USDC bids only when that USDC
+is canonical USDC on Ethereum or native USDC on Base: check that `usdcYieldReserveToken()` on the
+deployed module is Aave's aUSDC for it, and expect zero for a factory set to any other token.
+
+```sh
+forge script --root . script/DeploySeavaultYieldOfferModule.s.sol --rpc-url base --account deployer --broadcast --verify
+```
+
+```sh
+forge script --root . script/DeploySeavaultYieldOfferModule.s.sol --rpc-url ethereum --account deployer --broadcast --verify
+```
+
+The factory owner approves the deployed module with `setModuleAllowed(module, true)`. The
+`ModuleAllowanceUpdated` event and `allowedModuleCodeHash(module)` report the approved runtime
+hash. Set `VAULT_MODULE` to that address in the vault creation step to select it. With
+`VAULT_MODULE` unset, the script creates a vault without a module. Removing an approval with
+`setModuleAllowed(module, false)` applies to future vaults.
+
 ## Deployment records
 
 After the deployment confirms, generate its public record with the same contract build and
