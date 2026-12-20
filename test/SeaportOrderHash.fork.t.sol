@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 pragma solidity 0.8.28;
 
 import {ItemType, OrderType} from "seaport-types/src/lib/ConsiderationEnums.sol";

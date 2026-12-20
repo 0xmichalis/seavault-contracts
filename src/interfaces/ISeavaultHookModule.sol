@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 pragma solidity 0.8.28;
 
 /// @notice Lifecycle interface advertised via ERC-165 by a Seavault hook module.

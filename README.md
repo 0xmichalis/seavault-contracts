@@ -61,3 +61,7 @@ retires outstanding orders through Seaport's counter, validated and partially fi
 The keeper enforces free-tier listing and offer quotas and reserves managed direct buys for active
 subscribers. The factory owner can suspend managed keeper service for individual vaults.
 See the architecture document for the full security model.
+
+## License
+
+Project-owned code is licensed under [MITNC-1.0](LICENSE). Third-party code and notices remain under their original terms.
