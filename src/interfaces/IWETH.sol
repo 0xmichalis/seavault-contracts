@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 pragma solidity 0.8.28;
 
 /// @notice Wrapped-native-token surface used by the vault to move between the native asset it
