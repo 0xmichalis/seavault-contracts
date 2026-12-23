@@ -60,6 +60,18 @@ salt creates another, next to any received through ownership transfers.
 `--verify` uses the `[etherscan]` config and a single `ETHERSCAN_API_KEY`. Zora and Shape are not on
 Etherscan; verify those with `--verifier blockscout --verifier-url <explorer>/api`.
 
+To verify on Sourcify without an Etherscan key, build with a copy of `foundry.toml` that leaves out
+the `[etherscan]` section. Forge stops when `ETHERSCAN_API_KEY` is unset, and Forge 1.7.1 picks
+Etherscan over `--verifier sourcify` when it is set.
+
+```sh
+sed '/^\[etherscan\]/,/^$/d' foundry.toml > cache/foundry-sourcify.toml
+```
+
+```sh
+FOUNDRY_CONFIG=cache/foundry-sourcify.toml forge verify-contract --root . --chain mainnet --verifier sourcify --watch 0x9aFaCdb7f22fcb49b46079b001eC03c15cA59cda src/SeavaultFactory.sol:SeavaultFactory
+```
+
 `--account` reads an encrypted keystore from disk. To keep keys off the filesystem altogether, use
 a hardware wallet (`--ledger`, `--trezor`) or `--browser`: forge serves a page on
 `localhost:9545`, you connect a browser wallet, and each transaction waits there for your
@@ -93,6 +105,28 @@ forge script --root . script/DeploySeavaultYieldOfferModule.s.sol --rpc-url base
 
 ```sh
 forge script --root . script/DeploySeavaultYieldOfferModule.s.sol --rpc-url ethereum --account deployer --broadcast --verify
+```
+
+Rabby rejects the script's transaction under `--browser` because a contract creation has no `to`
+address. With such a wallet, send the same creation code through the CREATE2 deployer at
+`0x4e59b44847b379578588920cA78FbF26c0B4956C`. The arguments are Seaport, the wrapped native token,
+wstETH, Uniswap's SwapRouter02, USDC and Aave's pool, as `YieldOfferModuleDeployment` sets them.
+The module's address then depends on its code and arguments, not on the wallet.
+
+The Ethereum v4 factory's module was deployed this way, at
+`0xd456042f87749D70392B6CDCE25053d518d3077E` with runtime code hash
+`0xd416d006714813cc30975893cde13f931dd84e758642a6ad590b323cb3035655`.
+
+Base:
+
+```sh
+cast send 0x4e59b44847b379578588920cA78FbF26c0B4956C "$(cast concat-hex 0x0000000000000000000000000000000000000000000000000000000000000000 "$(forge inspect --root . src/SeavaultYieldOfferModule.sol:SeavaultYieldOfferModule bytecode)" "$(cast abi-encode "f(address,address,address,address,address,address)" 0x0000000000000068F116a894984e2DB1123eB395 0x4200000000000000000000000000000000000006 0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452 0x2626664c2603336E57B271c5C0b26F421741e481 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 0xA238Dd80C259a72e81d7e4664a9801593F98d1c5)")" --rpc-url base --browser
+```
+
+Ethereum:
+
+```sh
+cast send 0x4e59b44847b379578588920cA78FbF26c0B4956C "$(cast concat-hex 0x0000000000000000000000000000000000000000000000000000000000000000 "$(forge inspect --root . src/SeavaultYieldOfferModule.sol:SeavaultYieldOfferModule bytecode)" "$(cast abi-encode "f(address,address,address,address,address,address)" 0x0000000000000068F116a894984e2DB1123eB395 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2)")" --rpc-url ethereum --browser
 ```
 
 The factory owner approves the deployed module with `setModuleAllowed(module, true)`. The
