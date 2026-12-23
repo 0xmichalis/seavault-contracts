@@ -37,8 +37,11 @@ jobs:
               run: forge build --sizes
 
             - name: Test
-              # Fork tests need an RPC endpoint and skip themselves without one. The public endpoint
-              # keeps them running by default; set a BASE_RPC_URL secret to use a private provider.
+              # Fork tests need RPC endpoints and skip themselves without them. Pull requests from
+              # forks get no secrets, so public endpoints keep the tests running there; set the
+              # BASE_RPC_URL and ETHEREUM_RPC_URL secrets to use a private provider elsewhere. The
+              # Ethereum endpoint must serve archive state.
               run: forge test -vvv
               env:
                   BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
+                  ETHEREUM_RPC_URL: ${{ secrets.ETHEREUM_RPC_URL || 'https://mainnet.gateway.tenderly.co' }}
