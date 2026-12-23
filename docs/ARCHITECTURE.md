@@ -346,7 +346,7 @@ The keeper signs Seaport's order digest and attaches the collection witnesses. I
 ```ts
 const ORDER_COMPONENTS_TYPE =
     '(address offerer,address zone,(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount)[] offer,(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount,address recipient)[] consideration,uint8 orderType,uint256 startTime,uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)';
-const COLLECTION_WITNESSES_TYPE = '(address collection,uint256 floor,uint256 ceiling,bytes32 salt,bytes32[] siblings)[]';
+const COLLECTION_WITNESSES_TYPE = '(address collection,uint256 floor,uint256 ceiling,bytes32 salt,(uint256 tokenId,uint256 floorPerUnit)[] tokenFloors,bytes32[] siblings)[]';
 
 const signature = AbiCoder.defaultAbiCoder().encode(
     [ORDER_COMPONENTS_TYPE, 'bytes', COLLECTION_WITNESSES_TYPE],
