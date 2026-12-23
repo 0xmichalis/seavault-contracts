@@ -335,6 +335,12 @@ the rate close to the market and budget for every fill to cost the full rate. A 
 aUSDC one for one, within a unit of Aave's rounding, which leaves no rate to set and nothing for
 the seller to take.
 
+A fill needs no outside seller or NFT. Anyone can use Seaport's `matchAdvancedOrders` to match the
+vault's own live WETH listing against its own WETH yield bid. At equal prices, which the policy
+allows only at the collection's ceiling and for an NFT whose floor is no higher, the vault keeps the
+NFT and the WETH and pays only for the wstETH swap, at up to the rate cap. A compromised keeper can
+sign such pairs repeatedly, so what it can convert at the cap is the whole wstETH balance.
+
 These bids use a direct Seaport fill. Publishing them and serving seller transactions through a
 marketplace requires that marketplace's integration. Using this feature requires a vault created
 with the yield offer module.

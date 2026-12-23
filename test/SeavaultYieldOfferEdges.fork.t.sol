@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 pragma solidity 0.8.28;
 
+import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
 import {ItemType, OrderType} from "seaport-types/src/lib/ConsiderationEnums.sol";
@@ -8,14 +9,17 @@ import {
     AdvancedOrder,
     ConsiderationItem,
     CriteriaResolver,
+    Fulfillment,
     FulfillmentComponent,
     OfferItem,
+    OrderComponents,
     OrderParameters
 } from "seaport-types/src/lib/ConsiderationStructs.sol";
 
 import {Seavault} from "../src/Seavault.sol";
 import {SeavaultFactory} from "../src/SeavaultFactory.sol";
 import {ISeavaultYieldOffers} from "../src/interfaces/ISeavaultYieldOffers.sol";
+import {SeaportOrderHash} from "../src/libraries/SeaportOrderHash.sol";
 import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 import {BaseFork} from "./helpers/BaseFork.sol";
 import {IAaveSupply} from "./helpers/IAaveSupply.sol";
@@ -182,6 +186,74 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
         assertApproxEqAbs(aUsdc.balanceOf(address(vault)), usdcDeposit - USDC_PRICE, 2);
     }
 
+    /// Each bid in a batch has to receive an NFT of its own. The first transfer moves the only one to
+    /// the vault, so the second fails and takes both fills with it.
+    function test_oneNftCannotFillTwoOffersOfOneVault() public {
+        (AdvancedOrder[] memory orders, bytes32 wethDigest, bytes32 usdcDigest) = _offersForOneNft();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IERC721Errors.ERC721InsufficientApproval.selector, address(SEAPORT), 1
+            )
+        );
+        _fulfillAvailable(orders);
+
+        _assertUntouched(wethDigest);
+        _assertUntouched(usdcDigest);
+        assertEq(nft.ownerOf(1), seller);
+    }
+
+    /// Aggregating the two deliveries into one transfer asks for two of an ERC721, which Seaport
+    /// refuses.
+    function test_oneNftCannotFillTwoOffersThroughAnAggregatedDelivery() public {
+        (AdvancedOrder[] memory orders, bytes32 wethDigest, bytes32 usdcDigest) = _offersForOneNft();
+        FulfillmentComponent[][] memory payments = new FulfillmentComponent[][](2);
+        payments[0] = _component(0);
+        payments[1] = _component(1);
+        FulfillmentComponent[][] memory deliveries = new FulfillmentComponent[][](1);
+        deliveries[0] = new FulfillmentComponent[](2);
+        deliveries[0][0] = FulfillmentComponent(0, 0);
+        deliveries[0][1] = FulfillmentComponent(1, 0);
+
+        vm.expectRevert(abi.encodeWithSignature("InvalidERC721TransferAmount(uint256)", 2));
+        vm.prank(seller);
+        SEAPORT.fulfillAvailableAdvancedOrders(
+            orders, new CriteriaResolver[](0), payments, deliveries, bytes32(0), seller, 2
+        );
+
+        _assertUntouched(wethDigest);
+        _assertUntouched(usdcDigest);
+        assertEq(nft.ownerOf(1), seller);
+    }
+
+    /// Anyone can match the vault's own listing against its own bid. The vault keeps the NFT and the
+    /// WETH, so the fill only converts wstETH, at no worse than the owner's rate.
+    function test_vaultListingMatchedWithItsOwnOfferOnlyConvertsTheReserve() public {
+        nft.mint(address(vault), 3);
+        vault.setConduitApprovalForAll(address(nft), true);
+        (AdvancedOrder memory bid, bytes32 digest) = _order(3);
+        AdvancedOrder[] memory orders = new AdvancedOrder[](2);
+        orders[0] = _wethListing(3);
+        orders[1] = bid;
+        // Each order's offer pays the other's consideration.
+        Fulfillment[] memory fulfillments = new Fulfillment[](2);
+        fulfillments[0] = Fulfillment(_component(0), _component(1));
+        fulfillments[1] = Fulfillment(_component(1), _component(0));
+        address matcher = makeAddr("matcher");
+
+        vm.prank(matcher);
+        SEAPORT.matchAdvancedOrders(orders, new CriteriaResolver[](0), fulfillments, matcher);
+
+        assertTrue(yieldOffers.closedYieldOffers(digest));
+        assertEq(nft.ownerOf(3), address(vault));
+        assertEq(IERC20(WETH).balanceOf(address(vault)), PRICE);
+        assertEq(IERC20(WETH).balanceOf(matcher), 0);
+        assertEq(IERC20(WETH).allowance(address(vault), address(SEAPORT)), 0);
+        uint256 reserve = IERC20(WSTETH).balanceOf(address(vault));
+        assertLt(reserve, RESERVE);
+        assertGe(reserve, RESERVE - PRICE * RATE / 1 ether);
+    }
+
     function _assertUntouched(bytes32 digest) internal view {
         assertFalse(yieldOffers.closedYieldOffers(digest));
         assertEq(IERC20(WSTETH).balanceOf(address(vault)), RESERVE);
@@ -197,6 +269,23 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
         AdvancedOrder[] memory orders = new AdvancedOrder[](1);
         orders[0] = order;
         return orders;
+    }
+
+    function _component(uint256 orderIndex) internal pure returns (FulfillmentComponent[] memory) {
+        FulfillmentComponent[] memory components = new FulfillmentComponent[](1);
+        components[0] = FulfillmentComponent(orderIndex, 0);
+        return components;
+    }
+
+    /// @dev Bids in different payment tokens, so the shared settlement approval cannot skip either.
+    function _offersForOneNft()
+        internal
+        view
+        returns (AdvancedOrder[] memory orders, bytes32 wethDigest, bytes32 usdcDigest)
+    {
+        orders = new AdvancedOrder[](2);
+        (orders[0], wethDigest) = _order(1);
+        (orders[1], usdcDigest) = _order(1, USDC, USDC_PRICE);
     }
 
     /// @dev Every order pays for one NFT, so each has one offer and one consideration component.
@@ -219,6 +308,47 @@ contract SeavaultYieldOfferEdgesForkTest is BaseFork {
             seller,
             orders.length
         );
+    }
+
+    function _wethListing(uint256 tokenId) internal view returns (AdvancedOrder memory) {
+        OrderComponents memory listing;
+        listing.offerer = address(vault);
+        listing.offer = new OfferItem[](1);
+        listing.offer[0] = OfferItem(ItemType.ERC721, address(nft), tokenId, 1, 1);
+        listing.consideration = new ConsiderationItem[](1);
+        listing.consideration[0] =
+            ConsiderationItem(ItemType.ERC20, WETH, 0, PRICE, PRICE, payable(address(vault)));
+        listing.startTime = block.timestamp;
+        listing.endTime = block.timestamp + 1 days;
+        listing.conduitKey = OPENSEA_CONDUIT_KEY;
+        listing.counter = SEAPORT.getCounter(address(vault));
+        (, bytes32 separator,) = SEAPORT.information();
+        (uint8 v, bytes32 r, bytes32 s) =
+            vm.sign(keeperPk, SeaportOrderHash.digest(separator, listing));
+
+        return AdvancedOrder({
+            parameters: OrderParameters({
+                offerer: listing.offerer,
+                zone: listing.zone,
+                offer: listing.offer,
+                consideration: listing.consideration,
+                orderType: listing.orderType,
+                startTime: listing.startTime,
+                endTime: listing.endTime,
+                zoneHash: listing.zoneHash,
+                salt: listing.salt,
+                conduitKey: listing.conduitKey,
+                totalOriginalConsiderationItems: 1
+            }),
+            numerator: 1,
+            denominator: 1,
+            signature: abi.encode(
+                listing,
+                abi.encodePacked(r, s, v),
+                PolicyFixture.withSibling(policy, PolicyFixture.usdcLeaf(usdcPolicy))
+            ),
+            extraData: ""
+        });
     }
 
     function _order(uint256 tokenId)
