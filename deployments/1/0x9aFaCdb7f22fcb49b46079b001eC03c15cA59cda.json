@@ -1,0 +1,19 @@
+{
+  "blockHash": "0x968841d7e62db71f1aedaf560e7d2e43b17b5596c141460f094a7ad861fed2a0",
+  "blockNumber": 26694968,
+  "chainId": 1,
+  "conduit": "0x1E0049783F008A0085193E00003D00cd54003c71",
+  "createX": "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed",
+  "deployer": "0xd2Be832911A252302bAc09e30Fc124A405E142DF",
+  "factory": "0x9aFaCdb7f22fcb49b46079b001eC03c15cA59cda",
+  "factoryRuntimeCodeHash": "0xbd86850626c828973f8c8dba045932e28676933eaee50f1c10d2911328bd805c",
+  "initialOwner": "0xd2Be832911A252302bAc09e30Fc124A405E142DF",
+  "saltSeed": "seavault-factory-v4",
+  "seaport": "0x0000000000000068F116a894984e2DB1123eB395",
+  "sourceCommit": "85a4533",
+  "transactionHash": "0x093f15e8f35727fa3b7fbd5911a240a915b6f8b3e5445d78b848ea18bf22bf50",
+  "usdc": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  "vaultImplementation": "0x0461A6A034910A5883Fc89275EE49CF444Dfa07D",
+  "vaultImplementationCodeHash": "0x6b665708f480b6e7c65d2e8f5c13dc69cb478e0ce922daaf1df779f30cbb0761",
+  "wNative": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+}
