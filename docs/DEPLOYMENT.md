@@ -60,6 +60,18 @@ salt creates another, next to any received through ownership transfers.
 `--verify` uses the `[etherscan]` config and a single `ETHERSCAN_API_KEY`. Zora and Shape are not on
 Etherscan; verify those with `--verifier blockscout --verifier-url <explorer>/api`.
 
+To verify on Sourcify without an Etherscan key, build with a copy of `foundry.toml` that leaves out
+the `[etherscan]` section. Forge stops when `ETHERSCAN_API_KEY` is unset, and Forge 1.7.1 picks
+Etherscan over `--verifier sourcify` when it is set.
+
+```sh
+sed '/^\[etherscan\]/,/^$/d' foundry.toml > cache/foundry-sourcify.toml
+```
+
+```sh
+FOUNDRY_CONFIG=cache/foundry-sourcify.toml forge verify-contract --root . --chain mainnet --verifier sourcify --watch 0x9aFaCdb7f22fcb49b46079b001eC03c15cA59cda src/SeavaultFactory.sol:SeavaultFactory
+```
+
 `--account` reads an encrypted keystore from disk. To keep keys off the filesystem altogether, use
 a hardware wallet (`--ledger`, `--trezor`) or `--browser`: forge serves a page on
 `localhost:9545`, you connect a browser wallet, and each transaction waits there for your
@@ -100,6 +112,10 @@ address. With such a wallet, send the same creation code through the CREATE2 dep
 `0x4e59b44847b379578588920cA78FbF26c0B4956C`. The arguments are Seaport, the wrapped native token,
 wstETH, Uniswap's SwapRouter02, USDC and Aave's pool, as `YieldOfferModuleDeployment` sets them.
 The module's address then depends on its code and arguments, not on the wallet.
+
+The Ethereum v4 factory's module was deployed this way, at
+`0xd456042f87749D70392B6CDCE25053d518d3077E` with runtime code hash
+`0xd416d006714813cc30975893cde13f931dd84e758642a6ad590b323cb3035655`.
 
 Base:
 
