@@ -25,13 +25,13 @@ forge fmt --check
 forge lint
 ```
 
-Run the full suite against a Base fork before shipping changes:
+Run the full suite against Base and Ethereum forks before shipping changes:
 
 ```sh
-BASE_RPC_URL=https://mainnet.base.org forge test
+BASE_RPC_URL=https://mainnet.base.org ETHEREUM_RPC_URL=https://mainnet.gateway.tenderly.co forge test
 ```
 
-Fork tests skip without `BASE_RPC_URL`. They exercise the actual Seaport, conduit and CreateX
+Fork tests skip without the RPC URL of their chain. They exercise the actual Seaport, conduit and CreateX
 contracts. Dependency changes must update both `[dependencies]` and the manual remappings in
 `foundry.toml`.
 

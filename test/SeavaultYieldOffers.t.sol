@@ -18,7 +18,7 @@ import {IV3SwapRouter} from "../src/interfaces/IV3SwapRouter.sol";
 import {YieldOfferModuleDeployment} from "../src/libraries/YieldOfferModuleDeployment.sol";
 import {PolicyFixture} from "./helpers/PolicyFixture.sol";
 import {VaultTest} from "./helpers/VaultTest.sol";
-import {MockERC20} from "./mocks/TokenMocks.sol";
+import {MockERC20, MockERC721} from "./mocks/TokenMocks.sol";
 
 contract MockYieldSwapRouter is IV3SwapRouter {
     using SafeERC20 for IERC20;
@@ -680,6 +680,100 @@ contract SeavaultYieldOffersTest is VaultTest {
         yieldOffers.cancelYieldOffer(digest);
         assertTrue(yieldOffers.closedYieldOffers(digest));
         assertFalse(otherOffers.closedYieldOffers(digest));
+    }
+
+    /// A keeper must not pay for an unlisted collection by showing a listed one's row.
+    function test_refusesWitnessOfAnotherCollection() public {
+        _setRate(RATE);
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bid.collection = address(new MockERC721());
+        bytes memory context = abi.encode(
+            bid,
+            _signBid(bid, keeperPk),
+            PolicyFixture.withSibling(nftPolicy, PolicyFixture.leaf(editionPolicy))
+        );
+        _refuses(Seavault.InvalidCollectionWitness.selector, bid, context);
+    }
+
+    function test_refusesMoreThanOneWitness() public {
+        _setRate(RATE);
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        Seavault.CollectionWitness[] memory two = new Seavault.CollectionWitness[](2);
+        two[0] = PolicyFixture.withSibling(nftPolicy, PolicyFixture.leaf(editionPolicy))[0];
+        two[1] = two[0];
+        _refuses(
+            Seavault.InvalidCollectionWitness.selector,
+            bid,
+            abi.encode(bid, _signBid(bid, keeperPk), two)
+        );
+    }
+
+    /// The filler quotes the items. Each field has to be the one the keeper signed.
+    function test_refusesItemsTheKeeperDidNotSign() public {
+        _setRate(RATE);
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bid.collection = address(edition);
+        bid.identifier = EDITION_ID;
+        bid.itemType = ItemType.ERC1155;
+        bid.quantity = 2;
+        bid.amount = 2 * CEILING;
+        bytes memory context = _context(bid, keeperPk);
+        _preview(bid, EDITION_ID, context); // as signed
+
+        for (uint256 field; field < 6; ++field) {
+            (SpentItem[] memory pay, SpentItem[] memory want) = _items(bid, EDITION_ID);
+            if (field == 0) want[0].token = address(new MockERC721());
+            if (field == 1) want[0].amount = 1;
+            if (field == 2) want[0].itemType = ItemType.ERC721;
+            if (field == 3) pay[0].amount += 1;
+            if (field == 4) pay[0].identifier = 1;
+            if (field == 5) pay[0].itemType = ItemType.ERC1155;
+            vm.expectRevert(ISeavaultYieldOffers.InvalidYieldOfferItems.selector);
+            yieldOffers.previewOrder(address(seaport), stranger, pay, want, context);
+        }
+    }
+
+    /// Terms a keeper can sign but the module must not honour.
+    function test_refusesTermsNoOfferMayCarry() public {
+        _setRate(RATE);
+        for (uint256 term; term < 5; ++term) {
+            ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+            bytes4 why = ISeavaultYieldOffers.InvalidYieldOfferItems.selector;
+            if (term == 0) bid.amount = 0;
+            if (term == 1) (bid.quantity, bid.amount) = (2, 2 * CEILING);
+            if (term == 2) bid.itemType = ItemType.ERC721_WITH_CRITERIA;
+            if (term == 3) {
+                bid.startTime = block.timestamp + 1;
+                why = Seavault.InvalidTimeRange.selector;
+            }
+            if (term == 4) {
+                bid.endTime = block.timestamp + vault.maxOrderDuration() + 1;
+                why = Seavault.OrderDurationTooLong.selector;
+            }
+            _refuses(why, bid, _context(bid, keeperPk));
+        }
+    }
+
+    /// The router is approved for the capped input, not for the reserve.
+    function test_routerIsApprovedForTheCappedInputOnly() public {
+        _setRate(RATE);
+        ISeavaultYieldOffers.YieldOffer memory bid = _bid();
+        bytes memory context = _context(bid, keeperPk);
+        vm.expectCall(
+            yieldOffers.yieldReserveToken(),
+            abi.encodeWithSignature(
+                "approve(address,uint256)", address(ROUTER), bid.amount * RATE / 1 ether
+            )
+        );
+        _generate(bid, context);
+    }
+
+    function _refuses(bytes4 why, ISeavaultYieldOffers.YieldOffer memory bid, bytes memory context)
+        private
+    {
+        (SpentItem[] memory pay, SpentItem[] memory want) = _items(bid, bid.identifier);
+        vm.expectPartialRevert(why);
+        yieldOffers.previewOrder(address(seaport), stranger, pay, want, context);
     }
 
     function _setRate(uint128 rate) private {

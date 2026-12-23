@@ -337,6 +337,23 @@ contract SeavaultListingTest is VaultTest {
     }
 
     /// @dev A declining price has to clear the floor at its lowest point.
+    /// A unit count that changes over time hands over the larger count at one end, so the price has
+    /// to clear the floor of all of them.
+    function test_changingUnitCountMustClearFloorOfLargerCount() public {
+        OrderComponents memory rising = editionListing(1, FLOOR);
+        assertEq(validate(rising), MAGIC_VALUE);
+        rising.offer[0].endAmount = 10;
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 10, FLOOR), rising
+        );
+
+        OrderComponents memory falling = editionListing(10, FLOOR);
+        falling.offer[0].endAmount = 1;
+        expectRevertOn(
+            abi.encodeWithSelector(Seavault.PriceBelowFloor.selector, FLOOR * 10, FLOOR), falling
+        );
+    }
+
     function test_decliningPriceMustClearFloorAtEnd() public {
         OrderComponents memory order = listing(FLOOR);
         order.consideration[0].startAmount = FLOOR * 2;
